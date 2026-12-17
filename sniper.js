@@ -8,6 +8,7 @@
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @grant        window.close
 // @connect      *
 // ==/UserScript==
 
@@ -304,7 +305,8 @@
 
     if (!S.fired && left <= 0 && S.armed) {
       S.fired = true; markFired();
-      setStatus('Đã tới mốc', '#4ade80');
+      setStatus('Đã tới mốc — tự đóng sau 3s', '#4ade80');
+      setTimeout(() => window.close(), 3000);
     }
     if (CFG.autoArm && !S.armed && !S.fired && left > 0 && left <= CFG.autoArmAtMs) {
       doArm();
