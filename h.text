@@ -1,0 +1,1 @@
+netsh advfirewall firewall add rule name="T4Sniper 8080" dir=in action=allow protocol=TCP localport=8080
