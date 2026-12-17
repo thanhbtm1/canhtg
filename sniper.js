@@ -21,7 +21,14 @@
   const CFG = {
     srv: 'http://192.168.1.111:8080',
     forcedD: '8eb141e8f920feb7d29679d0337a3b43',
-    leadMs: 1000,            // Bắn sớm hơn mốc 0 bao nhiêu ms (chỉnh theo độ trễ dàn máy)
+    leadMs: (function () {
+      try {
+        const raw = localStorage.getItem('t4_lead_ms');
+        if (raw === null || raw === '') return 1000;
+        const v = Number(raw);
+        return Number.isFinite(v) ? v : 1000;
+      } catch (e) { return 1000; }
+    })(),
     minArmMs: 150,
     tickMs: 100,
     autoArm: true,         // Đổi thành true nếu muốn tự động ARM khi còn 6s
@@ -175,7 +182,14 @@
       '<button id="t4-test" style="flex:0 0 60px;padding:7px;border:0;border-radius:7px;background:#2563eb;color:#fff;font-weight:700;cursor:pointer">Test</button>' +
       '<button id="t4-cancel" style="flex:0 0 60px;padding:7px;border:0;border-radius:7px;background:#475569;color:#fff;font-weight:700;cursor:pointer">Huỷ</button>' +
       '</div>' +
-      '<div id="t4-log" style="margin-top:7px;color:#64748b;white-space:pre-wrap;font-size:11px;max-height:68px;overflow:hidden"></div>';
+      '<div id="t4-log" style="margin-top:7px;color:#64748b;white-space:pre-wrap;font-size:11px;max-height:68px;overflow:hidden"></div>'+
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:6px">' +
+      '<span style="color:#94a3b8">lead (sớm +):</span>' +
+      '<div style="display:flex;align-items:center;gap:4px">' +
+      '<button id="t4-lead-minus" style="padding:2px 8px;border:0;border-radius:4px;background:#334155;color:#fff;font-weight:700;cursor:pointer">-</button>' +
+      '<input id="t4-lead-input" type="number" step="10" style="width:62px;padding:2px 4px;text-align:center;border-radius:4px;border:1px solid #334155;background:#1e293b;color:#38bdf8;font-weight:700;font-size:12px">' +
+      '<button id="t4-lead-plus" style="padding:2px 8px;border:0;border-radius:4px;background:#334155;color:#fff;font-weight:700;cursor:pointer">+</button>' +
+      '</div></div>';
 
     (document.body || document.documentElement).appendChild(p);
 
@@ -197,7 +211,7 @@
       const rid = (S.room || elRoomInput.value || '').trim();
       if (!rid) { setStatus('Chưa có room_id!', '#f87171'); return; }
       api('/open?room=' + encodeURIComponent(rid))
-        .then(() => { setStatus('Đã mở live!' , '#38bdf8'); log('open room ' + rid); })
+        .then(() => { setStatus('Đã mở live!', '#38bdf8'); log('open room ' + rid); })
         .catch(() => setStatus('Server không trả lời', '#f87171'));
     });
 
@@ -212,6 +226,19 @@
         .then(() => { S.armed = false; setStatus('Đã huỷ', '#94a3b8'); paint(); })
         .catch(() => setStatus('Server không trả lời', '#f87171'));
     });
+    const elLead = document.getElementById('t4-lead-input');
+    function updateLead(val) {
+      const n = Math.round(Number(val));
+      if (!Number.isFinite(n)) return;
+      CFG.leadMs = n;
+      elLead.value = n;
+      try { localStorage.setItem('t4_lead_ms', String(n)); } catch (e) { }
+      log('leadMs = ' + n + 'ms');
+    }
+    elLead.value = CFG.leadMs;
+    elLead.addEventListener('change', () => updateLead(elLead.value));
+    document.getElementById('t4-lead-minus').addEventListener('click', () => updateLead(CFG.leadMs - 10));
+    document.getElementById('t4-lead-plus').addEventListener('click', () => updateLead(CFG.leadMs + 10));
   }
 
   function setStatus(t, c) {
@@ -244,16 +271,16 @@
     const inMs = Math.round(left - CFG.leadMs);
     if (inMs <= CFG.minArmMs) {
       api('/tap?room=' + encodeURIComponent(S.room || ''))
-        .then(() => { S.fired = true; markFired(); setStatus('Bắn ngay!', '#4ade80'); paint();})
+        .then(() => { S.fired = true; markFired(); setStatus('Bắn ngay!', '#4ade80'); paint(); })
         .catch(() => setStatus('Server không trả lời', '#f87171'));
       return;
     }
 
     setStatus('đang hẹn…', '#38bdf8');
     api('/arm?in_ms=' + inMs +
-    '&lead_ms=' + CFG.leadMs +
-    '&room=' + encodeURIComponent(S.room || '') +
-    '&session=' + encodeURIComponent(S.session))
+      '&lead_ms=' + CFG.leadMs +
+      '&room=' + encodeURIComponent(S.room || '') +
+      '&session=' + encodeURIComponent(S.session))
       .then(function (j) {
         if (!j || !j.ok) { setStatus('Server từ chối', '#f87171'); return; }
         S.armed = true;

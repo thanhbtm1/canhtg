@@ -73,10 +73,48 @@ def init_adb() -> int:
 
         log(f"[ADB ] Đã mở sẵn đường ống cho {len(SHELLS)} máy: {serials}")
         return len(SHELLS)
-
-
+def _open_shell(serial: str):
+    return subprocess.Popen(
+        ["adb", "-s", serial, "shell"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+def adb_watchdog(interval_s: float = 5.0):
+    """Mỗi 5s tự kiểm tra: ống nào đứt thì tự mở lại."""
+    while True:
+        time.sleep(interval_s)
+        with ADB_LOCK:
+            for i, (serial, p) in enumerate(SHELLS):
+                if p.poll() is not None:
+                    try:
+                        SHELLS[i] = (serial, _open_shell(serial))
+                        log(f"[ADB ] Tự kết nối lại thành công: {serial}")
+                    except Exception as e:
+                        log(f"[ADB ] Nối lại {serial} thất bại: {e}")
+def _fallback_fire(serial: str, cmd_str: str):
+    try:
+        subprocess.Popen(["adb", "-s", serial, "shell", cmd_str],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+# def broadcast_adb(cmd_str: str) -> tuple[int, float]:
+#     """Bơm lệnh thẳng vào stdin của tất cả các máy đang mở ống."""
+#     data = (cmd_str.strip() + "\n").encode("utf-8")
+#     t0 = time.perf_counter()
+#     ok_count = 0
+#     with ADB_LOCK:
+#         for serial, p in SHELLS:
+#             if p.poll() is None and p.stdin:
+#                 try:
+#                     p.stdin.write(data)
+#                     p.stdin.flush()
+#                     ok_count += 1
+#                 except Exception as e:
+#                     log(f"[ADB ] Lỗi ghi máy {serial}: {e}")
+#     dt_ms = (time.perf_counter() - t0) * 1000.0
+#     return ok_count, dt_ms
 def broadcast_adb(cmd_str: str) -> tuple[int, float]:
-    """Bơm lệnh thẳng vào stdin của tất cả các máy đang mở ống."""
     data = (cmd_str.strip() + "\n").encode("utf-8")
     t0 = time.perf_counter()
     ok_count = 0
@@ -87,11 +125,13 @@ def broadcast_adb(cmd_str: str) -> tuple[int, float]:
                     p.stdin.write(data)
                     p.stdin.flush()
                     ok_count += 1
+                    continue
                 except Exception as e:
-                    log(f"[ADB ] Lỗi ghi máy {serial}: {e}")
+                    log(f"[ADB ] Đứt ống {serial}: {e} -> bắn dự phòng")
+            # Ống chết -> bắn dự phòng ở luồng riêng để không block máy khác
+            threading.Thread(target=_fallback_fire, args=(serial, cmd_str), daemon=True).start()
     dt_ms = (time.perf_counter() - t0) * 1000.0
     return ok_count, dt_ms
-
 
 # ----------------------------------------------------------------------------- scheduler
 class Job:
@@ -325,6 +365,7 @@ def main():
     ARGS = ap.parse_args()
 
     init_adb()
+    threading.Thread(target=adb_watchdog, daemon=True).start()
     SCHED.start()
     srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
     srv.daemon_threads = True
