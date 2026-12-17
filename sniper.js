@@ -21,7 +21,7 @@
 
   const CFG = {
     srv: 'http://192.168.1.111:8080',
-    forcedD: '8eb141e8f920feb7d29679d0337a3b43',
+    forcedD: '',
     leadMs: (function () {
       try {
         const raw = localStorage.getItem('t4_lead_ms');
