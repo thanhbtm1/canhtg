@@ -15,7 +15,8 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
-
+import os
+os.environ["ANDROID_ADB_SERVER_PORT"] = "5038"
 # ----------------------------------------------------------------------------- config
 ARGS = None
 LOG = deque(maxlen=400)
@@ -23,6 +24,7 @@ LOG_LOCK = threading.Lock()
 T0 = time.time()
 
 SHELLS = []
+boqua = []
 ADB_LOCK = threading.Lock()
 
 
@@ -63,6 +65,8 @@ def init_adb() -> int:
         ]
 
         for s in serials:
+            if s in boqua : 
+                continue
             p = subprocess.Popen(
                 ["adb", "-s", s, "shell"],
                 stdin=subprocess.PIPE,
