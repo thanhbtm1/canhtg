@@ -17,6 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import os
 os.environ["ANDROID_ADB_SERVER_PORT"] = "5038"
+os.system("adb -P 5037 kill-server")
+os.system("adb -P 5038 start-server")
+
 # ----------------------------------------------------------------------------- config
 ARGS = None
 LOG = deque(maxlen=400)
@@ -79,21 +82,31 @@ def init_adb() -> int:
         return len(SHELLS)
 def _open_shell(serial: str):
     return subprocess.Popen(
-        ["adb", "-s", serial, "shell"],
+        ["adb", "-P", "5038", "-s", serial, "shell"],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
+
 def adb_watchdog(interval_s: float = 5.0):
-    """Mỗi 5s tự kiểm tra: ống nào đứt thì tự mở lại."""
     while True:
         time.sleep(interval_s)
         with ADB_LOCK:
             for i, (serial, p) in enumerate(SHELLS):
-                if p.poll() is not None:
+                code = p.poll()
+                if code is not None:
+                    err = ""
+                    try:
+                        err = p.stderr.read().decode("utf-8", errors="ignore").strip()
+                    except Exception:
+                        pass
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
                     try:
                         SHELLS[i] = (serial, _open_shell(serial))
-                        log(f"[ADB ] Tự kết nối lại thành công: {serial}")
+                        log(f"[ADB ] Tự nối lại {serial} (code={code}, err={err or 'none'})")
                     except Exception as e:
                         log(f"[ADB ] Nối lại {serial} thất bại: {e}")
 def _fallback_fire(serial: str, cmd_str: str):
