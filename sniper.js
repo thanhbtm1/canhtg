@@ -1,0 +1,316 @@
+// ==UserScript==
+// @name         T4 Sniper v3 - Full (Force D + Mở Live 20 Máy + ARM)
+// @namespace    local.t4sniper
+// @version      3.1.0
+// @description  Ép d= trên /verify, bắt room_id, có nút Mở Live 20 máy + ARM server bắn.
+// @match        *://*.junb.io.vn/*
+// @match        *://junb.io.vn/*
+// @run-at       document-start
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      *
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  if (window.__T4V3__) return;
+  window.__T4V3__ = true;
+
+  const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
+
+  const CFG = {
+    srv: 'http://192.168.1.111:8080',
+    forcedD: '8eb141e8f920feb7d29679d0337a3b43',
+    leadMs: 1000,            // Bắn sớm hơn mốc 0 bao nhiêu ms (chỉnh theo độ trễ dàn máy)
+    minArmMs: 150,
+    tickMs: 100,
+    autoArm: true,         // Đổi thành true nếu muốn tự động ARM khi còn 6s
+    autoArmAtMs: 6000
+  };
+
+  const S = {
+    room: '',
+    endMs: 0,
+    session: '',
+    armed: false,
+    fired: false,
+    lastRemain: null,
+    logLines: []
+  };
+
+  /* ------------------------------------------------------------------ 1. hook fetch */
+  const origFetch = W.fetch;
+  if (typeof origFetch === 'function') {
+    W.fetch = function (input, init) {
+      let urlStr = (input && input.url) ? input.url : String(input);
+      const isVerify = urlStr.indexOf('/verify') !== -1;
+
+      if (isVerify) {
+        try {
+          const u = new URL(urlStr, W.location.origin);
+          u.searchParams.set('d', CFG.forcedD);
+          const nu = u.toString();
+          input = (input && input.url) ? new W.Request(nu, input) : nu;
+          urlStr = nu;
+        } catch (e) { }
+      }
+
+      const p = origFetch.call(this, input, init);
+
+      if (isVerify && p && typeof p.then === 'function') {
+        p.then(function (r) {
+          if (!r || !r.ok) return;
+          r.clone().json().then(function (d) {
+            if (d && d.room_id) setRoom(d.room_id);
+          }).catch(function () { });
+        }).catch(function () { });
+      }
+      return p;
+    };
+  }
+
+  function setRoom(id) {
+    const v = String(id).trim();
+    if (!v || v === S.room) return;
+    S.room = v;
+    if (elRoomInput) elRoomInput.value = v;
+    log('room_id = ' + v);
+    paint();
+  }
+
+  /* ------------------------------------------------------------------ 2. tiện ích */
+  function log(s) {
+    const line = new Date().toTimeString().slice(0, 8) + ' ' + s;
+    S.logLines.push(line);
+    if (S.logLines.length > 5) S.logLines.shift();
+    try { console.log('[T4] ' + s); } catch (e) { }
+    if (elLog) elLog.textContent = S.logLines.join('\n');
+  }
+
+  function getR() {
+    try {
+      const raw = new URLSearchParams(W.location.search).get('r');
+      if (!raw) return null;
+      const bin = atob(raw);
+      let txt;
+      try {
+        txt = new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+      } catch (e) {
+        txt = decodeURIComponent(escape(bin));
+      }
+      return JSON.parse(txt);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function remainMs() {
+    const so = W._so || {};
+    const off = Number(so.offset || 0);
+    let delta = 0;
+    try { delta = Number(JSON.parse(localStorage.getItem('delta_time') || '0')) || 0; } catch (e) { }
+    return S.endMs - (Date.now() + off) + delta;
+  }
+
+  function clockSynced() {
+    const so = W._so || {};
+    return so.synced === true || so.status === 'connected';
+  }
+
+  function api(path, timeout) {
+    return new Promise(function (resolve, reject) {
+      const url = CFG.srv + path;
+      if (typeof GM_xmlhttpRequest === 'function') {
+        GM_xmlhttpRequest({
+          method: 'GET', url: url, timeout: timeout || 3000,
+          onload: function (r) {
+            let j = null;
+            try { j = JSON.parse(r.responseText); } catch (e) { }
+            resolve(j || { raw: r.responseText });
+          },
+          onerror: function () { reject(new Error('no-server')); },
+          ontimeout: function () { reject(new Error('timeout')); }
+        });
+      } else {
+        fetch(url, { cache: 'no-store', mode: 'cors' })
+          .then(r => r.json()).then(resolve).catch(reject);
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------ 3. panel */
+  let elStatus, elRoomInput, elRemain, elLog, btnArm;
+
+  function buildPanel() {
+    if (document.getElementById('t4-panel')) return;
+    const p = document.createElement('div');
+    p.id = 't4-panel';
+    p.style.cssText = [
+      'position:fixed', 'left:14px', 'bottom:14px', 'z-index:2147483647',
+      'background:rgba(10,16,28,.94)', 'color:#e2e8f0', 'padding:10px 12px',
+      'border-radius:12px', 'font:12px/1.45 ui-monospace,Consolas,monospace',
+      'box-shadow:0 8px 28px rgba(0,0,0,.45)', 'border:1px solid #1e3a5f',
+      'min-width:265px', 'max-width:320px', 'backdrop-filter:blur(6px)'
+    ].join(';');
+
+    p.innerHTML =
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+      '<b style="color:#38bdf8">⚡ T4 Sniper v3.1</b>' +
+      '<span id="t4-status" style="color:#94a3b8">đang khởi động…</span></div>' +
+
+      '<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">' +
+      '<span style="color:#94a3b8">room:</span>' +
+      '<input id="t4-room-input" placeholder="Tự lấy hoặc dán tay..." ' +
+      'style="flex:1;padding:3px 6px;border-radius:5px;border:1px solid #334155;background:#1e293b;color:#fbbf24;font-weight:700;font-size:12px">' +
+      '</div>' +
+
+      '<div style="display:flex;justify-content:space-between;align-items:center">' +
+      '<span style="color:#94a3b8">còn lại:</span>' +
+      '<b id="t4-remain" style="color:#4ade80;font-size:16px">—</b></div>' +
+
+      '<button id="t4-open" style="width:100%;margin-top:8px;padding:7px;border:0;border-radius:7px;background:linear-gradient(135deg,#0ea5e9,#0284c7);color:#fff;font-weight:800;cursor:pointer">📺 Mở Live</button>' +
+
+      '<div style="display:flex;gap:6px;margin-top:6px">' +
+      '<button id="t4-arm" style="flex:1;padding:7px;border:0;border-radius:7px;background:linear-gradient(135deg,#22c55e,#15803d);color:#fff;font-weight:800;cursor:pointer">ARM</button>' +
+      '<button id="t4-test" style="flex:0 0 60px;padding:7px;border:0;border-radius:7px;background:#2563eb;color:#fff;font-weight:700;cursor:pointer">Test</button>' +
+      '<button id="t4-cancel" style="flex:0 0 60px;padding:7px;border:0;border-radius:7px;background:#475569;color:#fff;font-weight:700;cursor:pointer">Huỷ</button>' +
+      '</div>' +
+      '<div id="t4-log" style="margin-top:7px;color:#64748b;white-space:pre-wrap;font-size:11px;max-height:68px;overflow:hidden"></div>';
+
+    (document.body || document.documentElement).appendChild(p);
+
+    elStatus = document.getElementById('t4-status');
+    elRoomInput = document.getElementById('t4-room-input');
+    elRemain = document.getElementById('t4-remain');
+    elLog = document.getElementById('t4-log');
+    btnArm = document.getElementById('t4-arm');
+
+    if (S.room) elRoomInput.value = S.room;
+    elRoomInput.addEventListener('input', function () {
+      // Nếu dán nguyên link TikTok share/live/123... thì tự tách lấy mỗi dãy số room_id
+      const m = elRoomInput.value.match(/\d{15,22}/);
+      S.room = m ? m[0] : elRoomInput.value.trim();
+    });
+
+    // Nút Mở Live 20 Máy
+    document.getElementById('t4-open').addEventListener('click', function () {
+      const rid = (S.room || elRoomInput.value || '').trim();
+      if (!rid) { setStatus('Chưa có room_id!', '#f87171'); return; }
+      api('/open?room=' + encodeURIComponent(rid))
+        .then(() => { setStatus('Đã mở live!' , '#38bdf8'); log('open room ' + rid); })
+        .catch(() => setStatus('Server không trả lời', '#f87171'));
+    });
+
+    btnArm.addEventListener('click', doArm);
+    document.getElementById('t4-test').addEventListener('click', function () {
+      api('/tap?room=' + encodeURIComponent(S.room || ''))
+        .then(() => setStatus('Test OK → xem log server', '#facc15'))
+        .catch(() => setStatus('Server không trả lời', '#f87171'));
+    });
+    document.getElementById('t4-cancel').addEventListener('click', function () {
+      api('/cancel?session=' + encodeURIComponent(S.session || ''))
+        .then(() => { S.armed = false; setStatus('Đã huỷ', '#94a3b8'); paint(); })
+        .catch(() => setStatus('Server không trả lời', '#f87171'));
+    });
+  }
+
+  function setStatus(t, c) {
+    if (!elStatus) return;
+    elStatus.textContent = t;
+    elStatus.style.color = c || '#94a3b8';
+  }
+
+  function paint() {
+    if (elRemain) {
+      elRemain.textContent = (S.lastRemain === null) ? '—' : (S.lastRemain / 1000).toFixed(2) + 's';
+    }
+    if (btnArm) {
+      btnArm.textContent = S.fired ? 'ĐÃ BẮN' : (S.armed ? 'ĐÃ HẸN' : 'ARM');
+      btnArm.style.background = S.fired ? 'linear-gradient(135deg,#64748b,#334155)'
+        : (S.armed ? 'linear-gradient(135deg,#f59e0b,#b45309)'
+          : 'linear-gradient(135deg,#22c55e,#15803d)');
+    }
+  }
+
+  /* ------------------------------------------------------------------ 4. arm */
+  function doArm() {
+    if (S.fired) { setStatus('Phiên này đã bắn rồi', '#facc15'); return; }
+    if (!S.endMs) { setStatus('Thiếu ?r=', '#f87171'); return; }
+    if (!clockSynced()) { setStatus('Clock chưa sync — đợi 2-3s', '#f87171'); return; }
+
+    const left = remainMs();
+    if (left < 0) { setStatus('Đã qua mốc', '#f87171'); return; }
+
+    const inMs = Math.round(left - CFG.leadMs);
+    if (inMs <= CFG.minArmMs) {
+      api('/tap?room=' + encodeURIComponent(S.room || ''))
+        .then(() => { S.fired = true; markFired(); setStatus('Bắn ngay!', '#4ade80'); paint();})
+        .catch(() => setStatus('Server không trả lời', '#f87171'));
+      return;
+    }
+
+    setStatus('đang hẹn…', '#38bdf8');
+    api('/arm?in_ms=' + inMs +
+    '&lead_ms=' + CFG.leadMs +
+    '&room=' + encodeURIComponent(S.room || '') +
+    '&session=' + encodeURIComponent(S.session))
+      .then(function (j) {
+        if (!j || !j.ok) { setStatus('Server từ chối', '#f87171'); return; }
+        S.armed = true;
+        setStatus('ARMED +' + Math.round(j.in_ms) + 'ms', '#4ade80');
+        log('arm ' + Math.round(j.in_ms) + 'ms');
+        paint();
+      })
+      .catch(function () { setStatus('Không tới được server', '#f87171'); });
+  }
+
+  function firedKey() { return 't4_fired_' + S.session; }
+  function markFired() { try { localStorage.setItem(firedKey(), '1'); } catch (e) { } }
+  function wasFired() { try { return localStorage.getItem(firedKey()) === '1'; } catch (e) { return false; } }
+
+  /* ------------------------------------------------------------------ 5. tick & start */
+  function tick() {
+    if (!S.endMs) return;
+    const left = remainMs();
+    S.lastRemain = left;
+    paint();
+
+    if (!S.fired && left <= 0 && S.armed) {
+      S.fired = true; markFired();
+      setStatus('Đã tới mốc', '#4ade80');
+    }
+    if (CFG.autoArm && !S.armed && !S.fired && left > 0 && left <= CFG.autoArmAtMs) {
+      doArm();
+    }
+  }
+
+  function start() {
+    if (W.location.pathname.indexOf('/box-countdown/') === -1) return;
+    const r = getR();
+    if (!r || !r.end_time) return;
+
+    S.endMs = new Date(r.end_time).getTime();
+    S.session = String(S.endMs) + '-' + String(r.room || '');
+    if (r.room) setRoom(r.room);
+    S.fired = wasFired();
+
+    buildPanel();
+    paint();
+
+    api('/time').then(function (j) {
+      const skew = (typeof j.now_ms === 'number') ? Math.round(Date.now() - j.now_ms) : null;
+      setStatus(skew === null ? 'server OK' : 'server OK (lệch ' + skew + 'ms)', '#4ade80');
+    }).catch(function () {
+      setStatus('KHÔNG tới được server', '#f87171');
+    });
+
+    setInterval(tick, CFG.tickMs);
+    tick();
+  }
+
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', start, true);
+  } else {
+    start();
+  }
+})();
