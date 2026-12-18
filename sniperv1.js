@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         T4 Sniper v3 - Full (Force D + Mở Live 20 Máy + ARM)
 // @namespace    local.t4sniper
-// @version      3.2.0
-// @description  Ép d= trên /verify, bắt room_id, ô nhập IP srv + lưu localStorage, Mở Live 20 máy + ARM.
+// @version      3.2.1
+// @description  Ép d= trên /verify, bắt room_id, ô nhập srv & forceD + lưu localStorage, Mở Live 20 máy + ARM.
 // @match        *://*.junb.io.vn/*
 // @match        *://junb.io.vn/*
 // @run-at       document-start
@@ -49,7 +49,7 @@
     })(),
     minArmMs: 150,
     tickMs: 100,
-    autoArm: true,
+    autoArm: false,
     autoArmAtMs: 6000
   };
 
@@ -59,6 +59,7 @@
     session: '',
     armed: false,
     fired: false,
+    cancelled: false,
     lastRemain: null,
     logLines: []
   };
@@ -176,7 +177,7 @@
   }
 
   /* ------------------------------------------------------------------ 3. panel */
-  let elStatus, elRoomInput, elRemain, elLog, btnArm, elSrvInput;
+  let elStatus, elRoomInput, elRemain, elLog, btnArm, elSrvInput, elDInput;
 
   function buildPanel() {
     if (document.getElementById('t4-panel')) return;
@@ -192,7 +193,7 @@
 
     p.innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
-      '<b style="color:#38bdf8">⚡ T4 Sniper v3.2</b>' +
+      '<b style="color:#38bdf8">⚡ T4 Sniper v3.2.1</b>' +
       '<span id="t4-status" style="color:#94a3b8">đang khởi động…</span></div>' +
 
       '<div style="display:flex;align-items:center;gap:5px;margin-bottom:6px">' +
@@ -200,6 +201,13 @@
       '<input id="t4-srv-input" placeholder="192.168.1.111" ' +
       'style="flex:1;padding:3px 6px;border-radius:5px;border:1px solid #334155;background:#1e293b;color:#38bdf8;font-weight:700;font-size:12px">' +
       '<button id="t4-srv-save" style="padding:3px 8px;border:0;border-radius:5px;background:#334155;color:#fff;font-weight:700;cursor:pointer">Lưu</button>' +
+      '</div>' +
+
+      '<div style="display:flex;align-items:center;gap:5px;margin-bottom:6px">' +
+      '<span style="color:#94a3b8;width:36px">d:</span>' +
+      '<input id="t4-d-input" placeholder="forceD..." ' +
+      'style="flex:1;padding:3px 6px;border-radius:5px;border:1px solid #334155;background:#1e293b;color:#a78bfa;font-weight:700;font-size:11px">' +
+      '<button id="t4-d-save" style="padding:3px 8px;border:0;border-radius:5px;background:#334155;color:#fff;font-weight:700;cursor:pointer">Lưu</button>' +
       '</div>' +
 
       '<div style="display:flex;align-items:center;gap:5px;margin-bottom:6px">' +
@@ -232,6 +240,7 @@
 
     elStatus = document.getElementById('t4-status');
     elSrvInput = document.getElementById('t4-srv-input');
+    elDInput = document.getElementById('t4-d-input');
     elRoomInput = document.getElementById('t4-room-input');
     elRemain = document.getElementById('t4-remain');
     elLog = document.getElementById('t4-log');
@@ -252,6 +261,21 @@
       if (e.key === 'Enter') saveSrv();
     });
 
+    // Ô nhập forceD + lưu localStorage
+    elDInput.value = CFG.forcedD;
+    function saveD() {
+      const raw = elDInput.value.trim();
+      if (!raw) { setStatus('forceD không được trống!', '#f87171'); return; }
+      CFG.forcedD = raw;
+      try { localStorage.setItem('forceD', raw); } catch (e) { }
+      log('forceD = ' + raw.slice(0, 10) + '…');
+      setStatus('Đã lưu forceD (F5 để áp dụng)', '#a78bfa');
+    }
+    document.getElementById('t4-d-save').addEventListener('click', saveD);
+    elDInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') saveD();
+    });
+
     if (S.room) elRoomInput.value = S.room;
     elRoomInput.addEventListener('input', function () {
       const m = elRoomInput.value.match(/\d{15,22}/);
@@ -266,13 +290,17 @@
         .catch(() => setStatus('Server không trả lời', '#f87171'));
     });
 
-    btnArm.addEventListener('click', doArm);
+    btnArm.addEventListener('click', function () {
+      S.cancelled = false;
+      doArm();
+    });
     document.getElementById('t4-test').addEventListener('click', function () {
       api('/tap?room=' + encodeURIComponent(S.room || ''))
         .then(() => setStatus('Test OK → xem log server', '#facc15'))
         .catch(() => setStatus('Server không trả lời', '#f87171'));
     });
     document.getElementById('t4-cancel').addEventListener('click', function () {
+      S.cancelled = true;
       api('/cancel?session=' + encodeURIComponent(S.session || ''))
         .then(() => { S.armed = false; setStatus('Đã huỷ', '#94a3b8'); paint(); })
         .catch(() => setStatus('Server không trả lời', '#f87171'));
@@ -359,7 +387,7 @@
       setStatus('Đã tới mốc — tự đóng sau 3s', '#4ade80');
       setTimeout(() => window.close(), 3000);
     }
-    if (CFG.autoArm && !S.armed && !S.fired && left > 0 && left <= CFG.autoArmAtMs) {
+    if (CFG.autoArm && !S.armed && !S.fired && !S.cancelled && left > 0 && left <= CFG.autoArmAtMs) {
       doArm();
     }
   }
