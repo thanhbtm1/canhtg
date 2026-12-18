@@ -305,8 +305,8 @@
 
     if (!S.fired && left <= 0 && S.armed) {
       S.fired = true; markFired();
-      setStatus('Đã tới mốc — tự đóng sau 3s', '#4ade80');
-      setTimeout(() => window.close(), 3000);
+      setStatus('Đã tới mốc — tự đóng', '#4ade80');
+      setTimeout(() => window.close(), 300);
     }
     if (CFG.autoArm && !S.armed && !S.fired && left > 0 && left <= CFG.autoArmAtMs) {
       doArm();
