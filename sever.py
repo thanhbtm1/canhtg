@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-T4 Sniper Server v3 + Persistent ADB Pool (Windows/Linux)
+T4 Sniper Server v3.2 + Persistent ADB Pool (Windows/Linux)
 Chạy:
-    python t4-server.py --x 540 --y 1900
+    python t4-server.py --x 550 --y 2190
 """
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -15,10 +16,12 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
-import os
-os.environ["ANDROID_ADB_SERVER_PORT"] = "5038"
-os.system("adb -P 5037 kill-server")
-os.system("adb -P 5038 start-server")
+
+ADB_PORT = "5038"
+ADB_BASE = ["adb", "-P", ADB_PORT]
+os.environ["ANDROID_ADB_SERVER_PORT"] = ADB_PORT
+subprocess.run(["adb", "-P", "5037", "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.run(ADB_BASE + ["start-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 # ----------------------------------------------------------------------------- config
 ARGS = None
@@ -43,101 +46,129 @@ def log(msg: str) -> None:
 
 
 # ----------------------------------------------------------------------------- persistent ADB pool
-def init_adb() -> int:
-    """Mở sẵn đường ống adb shell cho toàn bộ thiết bị đang cắm."""
-    global SHELLS
-    with ADB_LOCK:
-        # Đóng các ống cũ nếu gọi reload
-        for _, p in SHELLS:
-            try:
-                p.terminate()
-            except Exception:
-                pass
-        SHELLS = []
+def _get_online_serials() -> list[str]:
+    try:
+        out = subprocess.check_output(ADB_BASE + ["devices"], text=True, stderr=subprocess.DEVNULL, timeout=4)
+    except Exception as e:
+        log(f"[ADB ] Lỗi chạy 'adb -P {ADB_PORT} devices': {e}")
+        return []
+    return [
+        line.strip().split()[0]
+        for line in out.strip().splitlines()[1:]
+        if len(line.strip().split()) == 2 and line.strip().split()[1] == "device"
+    ]
 
-        try:
-            out = subprocess.check_output(["adb", "devices"], text=True, stderr=subprocess.DEVNULL)
-        except Exception as e:
-            log(f"[ADB ] Lỗi chạy 'adb devices': {e}")
-            return 0
 
-        serials = [
-            line.strip().split()[0]
-            for line in out.strip().splitlines()[1:]
-            if len(line.strip().split()) == 2 and line.strip().split()[1] == "device"
-        ]
-
-        for s in serials:
-            if s in boqua : 
-                continue
-            p = subprocess.Popen(
-                ["adb", "-s", s, "shell"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            SHELLS.append((s, p))
-
-        log(f"[ADB ] Đã mở sẵn đường ống cho {len(SHELLS)} máy: {serials}")
-        return len(SHELLS)
 def _open_shell(serial: str):
     return subprocess.Popen(
-        ["adb", "-P", "5038", "-s", serial, "shell"],
+        ADB_BASE + ["-s", serial, "shell"],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
 
+
+def _close_proc(p) -> None:
+    if p is None:
+        return
+    try:
+        p.kill()
+    except Exception:
+        pass
+    for stream in (p.stdin, p.stderr):
+        if stream:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+
+def init_adb() -> int:
+    """Mở sẵn đường ống adb shell cho toàn bộ thiết bị đang cắm."""
+    global SHELLS
+    serials = [s for s in _get_online_serials() if s not in boqua]
+    with ADB_LOCK:
+        for _, p in SHELLS:
+            _close_proc(p)
+        SHELLS = []
+
+        for s in serials:
+            try:
+                SHELLS.append((s, _open_shell(s)))
+            except Exception as e:
+                log(f"[ADB ] Lỗi mở ống {s}: {e}")
+
+        log(f"[ADB ] Đã mở sẵn đường ống cho {len(SHELLS)} máy (port {ADB_PORT}): {serials}")
+        return len(SHELLS)
+
+
 def adb_watchdog(interval_s: float = 5.0):
+    """Chỉ nối lại máy đang thực sự online trên adb devices, tránh spam not found."""
+    offline_logged = set()
     while True:
         time.sleep(interval_s)
+        online = set(s for s in _get_online_serials() if s not in boqua)
+
         with ADB_LOCK:
+            known = {s for s, _ in SHELLS}
+
             for i, (serial, p) in enumerate(SHELLS):
-                code = p.poll()
-                if code is not None:
+                # Máy đang không có trong adb devices -> tạm chờ, không spam mở ống
+                if serial not in online:
+                    if serial not in offline_logged:
+                        log(f"[ADB ] Máy {serial} tạm rớt khỏi ADB (chờ lên lại...)")
+                        offline_logged.add(serial)
+                    if p is not None and p.poll() is not None:
+                        _close_proc(p)
+                        SHELLS[i] = (serial, None)
+                    continue
+
+                # Máy đã online trở lại
+                if serial in offline_logged:
+                    offline_logged.discard(serial)
+
+                if p is None or p.poll() is not None:
+                    code = p.poll() if p is not None else None
                     err = ""
-                    try:
-                        err = p.stderr.read().decode("utf-8", errors="ignore").strip()
-                    except Exception:
-                        pass
-                    try:
-                        p.kill()
-                    except Exception:
-                        pass
+                    if p is not None and p.stderr:
+                        try:
+                            err = p.stderr.read().decode("utf-8", errors="ignore").strip()
+                        except Exception:
+                            pass
+                    _close_proc(p)
                     try:
                         SHELLS[i] = (serial, _open_shell(serial))
                         log(f"[ADB ] Tự nối lại {serial} (code={code}, err={err or 'none'})")
                     except Exception as e:
                         log(f"[ADB ] Nối lại {serial} thất bại: {e}")
+
+            # Tự nhận thêm máy mới cắm vào sau khi server đã chạy
+            for serial in sorted(online - known):
+                try:
+                    SHELLS.append((serial, _open_shell(serial)))
+                    log(f"[ADB ] Nhận thêm máy mới: {serial}")
+                except Exception as e:
+                    log(f"[ADB ] Lỗi nhận máy mới {serial}: {e}")
+
+
 def _fallback_fire(serial: str, cmd_str: str):
     try:
-        subprocess.Popen(["adb", "-s", serial, "shell", cmd_str],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(
+            ADB_BASE + ["-s", serial, "shell", cmd_str],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     except Exception:
         pass
-# def broadcast_adb(cmd_str: str) -> tuple[int, float]:
-#     """Bơm lệnh thẳng vào stdin của tất cả các máy đang mở ống."""
-#     data = (cmd_str.strip() + "\n").encode("utf-8")
-#     t0 = time.perf_counter()
-#     ok_count = 0
-#     with ADB_LOCK:
-#         for serial, p in SHELLS:
-#             if p.poll() is None and p.stdin:
-#                 try:
-#                     p.stdin.write(data)
-#                     p.stdin.flush()
-#                     ok_count += 1
-#                 except Exception as e:
-#                     log(f"[ADB ] Lỗi ghi máy {serial}: {e}")
-#     dt_ms = (time.perf_counter() - t0) * 1000.0
-#     return ok_count, dt_ms
+
+
 def broadcast_adb(cmd_str: str) -> tuple[int, float]:
     data = (cmd_str.strip() + "\n").encode("utf-8")
     t0 = time.perf_counter()
     ok_count = 0
     with ADB_LOCK:
         for serial, p in SHELLS:
-            if p.poll() is None and p.stdin:
+            if p is not None and p.poll() is None and p.stdin:
                 try:
                     p.stdin.write(data)
                     p.stdin.flush()
@@ -145,10 +176,10 @@ def broadcast_adb(cmd_str: str) -> tuple[int, float]:
                     continue
                 except Exception as e:
                     log(f"[ADB ] Đứt ống {serial}: {e} -> bắn dự phòng")
-            # Ống chết -> bắn dự phòng ở luồng riêng để không block máy khác
             threading.Thread(target=_fallback_fire, args=(serial, cmd_str), daemon=True).start()
     dt_ms = (time.perf_counter() - t0) * 1000.0
     return ok_count, dt_ms
+
 
 # ----------------------------------------------------------------------------- scheduler
 class Job:
@@ -245,7 +276,6 @@ def fire(j: Job, drift_ms: float):
     """Hàm bắn đã tối ưu: bơm thẳng vào Persistent ADB Shell."""
     if j.action == "tap":
         count, dt = broadcast_adb(f"input tap {ARGS.x} {ARGS.y}")
-        # Thực tế lúc tap = leadMs ban đầu - độ trễ bắn của server (drift)
         actual_left = j.lead_ms - drift_ms
         log(f"[FIRE] TAP ({ARGS.x},{ARGS.y}) -> {count} máy trong {dt:.2f}ms | còn lại={actual_left:+.1f}ms (lead={j.lead_ms:.0f}, drift={drift_ms:+.1f}ms) | session={j.session}")
     elif j.action == "open":
@@ -260,7 +290,7 @@ def fire(j: Job, drift_ms: float):
 # ----------------------------------------------------------------------------- http
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "T4Sniper/3.1-ADB"
+    server_version = "T4Sniper/3.2-ADB"
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -328,7 +358,6 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 in_ms = float(q["at_ms"]) - now_ms() if "at_ms" in q else float(q.get("in_ms", "0"))
                 lead_ms = float(q.get("lead_ms", "0"))
-                
             except ValueError:
                 return self._json({"ok": False, "error": "in_ms/at_ms phải là số"}, 400)
             room = (q.get("room") or "").strip()
@@ -386,7 +415,7 @@ def main():
     SCHED.start()
     srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
     srv.daemon_threads = True
-    log(f"T4 Sniper Server v3.1 (ADB Pool) — http://{ARGS.host}:{ARGS.port} | Tap=({ARGS.x}, {ARGS.y})")
+    log(f"T4 Sniper Server v3.2 (ADB Pool) — http://{ARGS.host}:{ARGS.port} | Tap=({ARGS.x}, {ARGS.y})")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
