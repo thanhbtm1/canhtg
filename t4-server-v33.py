@@ -31,6 +31,13 @@ import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "opencv-python", "numpy"])
+    import cv2
+    import numpy as np
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -397,7 +404,12 @@ class Scheduler(threading.Thread):
 
 
 SCHED = Scheduler()
-
+def skip(delay_s: float = 2):
+    time.sleep(delay_s)
+    cmd = "input tap %d %d" % (ARGS.x, ARGS.y)  # thay tọa độ skip vào đây sau
+    push_all(cmd)
+    time.sleep(0.5)
+    push_all(cmd)
 
 def fire(j: Job, drift_ms: float):
     if j.action == "tap":
@@ -421,7 +433,102 @@ def fire(j: Job, drift_ms: float):
         log("[FIRE] OPEN room=%s pipe=%d fb=%d drop=%d trong %.0fms"
             % (j.room, c["pipe"], c["fallback"], c["drop"], dt))
 
+        threading.Thread(
+            target=skip,
+            args=(2,),  # (delay_s, thr, retries)
+            daemon=True,
+        ).start()
+    # elif j.action == "open":
+    #     if not j.room:
+    #         log("[FIRE] OPEN bỏ qua: thiếu room_id")
+    #         return
+    #     cmd = 'am start -a android.intent.action.VIEW -d "snssdk1233://live?room_id=%s"' % j.room
+    #     t0 = time.perf_counter()
+    #     c = push_staggered(cmd, batch_size=5, delay_s=0.4)
+    #     dt = (time.perf_counter() - t0) * 1000.0
+    #     log("[FIRE] OPEN room=%s pipe=%d fb=%d drop=%d trong %.0fms"
+    #         % (j.room, c["pipe"], c["fallback"], c["drop"], dt))
 
+    #     # Tự đợi 5s sau khi mở live xong rồi dò & bấm rương
+    #     threading.Thread(
+    #         target=auto_tap_chest_after_open,
+    #         args=(5.0, 0.70, 3),  # (delay_s, thr, retries)
+    #         daemon=True,
+    #     ).start()
+
+CHEST_CACHE = {"x": None, "y": None, "score": 0.0, "ts": 0}
+
+# 3 ô sát nhau từ trái qua phải: (x1, y1, x2, y2) = (trên-trái, dưới-phải)
+# Nhớ thay bằng tọa độ thực tế rộng hơn icon rương tầm 10-20px mỗi bên
+CHEST_BOXES = [
+    (60, 200, 180, 320),   # ô 1 (trái)
+    (185, 200, 305, 320),  # ô 2 (giữa)
+    (310, 200, 430, 320),  # ô 3 (phải)
+]
+
+
+def find_chest_on_device(serial: str, tpl_path: str = "chest.png", threshold: float = 0.70):
+    """Cắt đúng 3 khung (x1, y1, x2, y2) -> chọn ô điểm cao nhất >= threshold -> trả tâm ô."""
+    tpl = cv2.imread(tpl_path, cv2.IMREAD_GRAYSCALE)
+    if tpl is None:
+        return None, None, -1.0
+
+    raw = subprocess.check_output(
+        ADB + ["-s", serial, "exec-out", "screencap", "-p"],
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    )
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        return None, None, 0.0
+
+    h, w = img.shape[:2]
+    th, tw = tpl.shape[:2]
+
+    best_score = -1.0
+    best_xy = (None, None)
+
+    for (x1, y1, x2, y2) in CHEST_BOXES:
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w, x2), min(h, y2)
+
+        crop = img[y1:y2, x1:x2]
+        if crop.shape[0] < th or crop.shape[1] < tw:
+            continue
+
+        res = cv2.matchTemplate(crop, tpl, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, _ = cv2.minMaxLoc(res)
+
+        if max_val > best_score:
+            best_score = float(max_val)
+            best_xy = ((x1 + x2) // 2, (y1 + y2) // 2)
+
+    if best_score < threshold:
+        return None, None, best_score
+
+    return best_xy[0], best_xy[1], best_score
+def auto_tap_chest_after_open(delay_s: float = 5.0, thr: float = 0.70, retries: int = 3):
+    """Đợi live load xong -> dò 1 máy mẫu (thử lại nếu chưa hiện rương) -> tap cả dàn."""
+    time.sleep(delay_s)
+
+    healthy = [s for s, d in links if d.healthy()]
+    if not healthy:
+        log("[CHEST-AUTO] không có máy nào healthy")
+        return
+    sample = healthy[0]
+
+    for i in range(1, retries + 1):
+        try:
+            x, y, score = find_chest_on_device(sample, "chest.png", thr)
+            if x is not None:
+                c = push_all("input tap %d %d" % (x, y))
+                log("[CHEST-AUTO] lần %d OK (%d,%d) score=%.3f -> pipe=%d fb=%d drop=%d"
+                    % (i, x, y, score, c["pipe"], c["fallback"], c["drop"]))
+                return
+            log("[CHEST-AUTO] lần %d chưa thấy (score=%.3f < %.2f)" % (i, score, thr))
+        except Exception as e:
+            log("[CHEST-AUTO] lần %d lỗi: %s" % (i, e))
+        time.sleep(2)
 # ------------------------------------------------------------------ http
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
