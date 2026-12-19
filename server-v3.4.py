@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-T4 Sniper Server v3.4  (ADB pool bền cho 20-30 máy + SmartAutoClicker OpenCV)
+T4 Sniper Server v3.4  (ADB pool + SmartAutoClicker OpenCV)
 
 Chạy:
     python server-v3.4.py --x 550 --y 2190
