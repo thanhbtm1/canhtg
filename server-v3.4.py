@@ -594,9 +594,10 @@ class SmartAutoClickerEngine:
                     bgr = raw[:, :, :3].copy() if raw.ndim == 3 else cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
                     mask = self._build_mask(raw)
 
-                    # SmartAutoClicker threshold=20 => cho phép sai khác 20% => tương đương score >= 0.80
+                    # SmartAutoClicker threshold=20 (lệch màu 20%) tương đương TM_CCOEFF_NORMED ~0.55
+                    # (icon rương TikTok có hiệu ứng lắc/sáng/đếm ngược nên score thực tế hay ở mức 0.60-0.95)
                     thr_pct = float(c.get("threshold", 20))
-                    min_score = self.score_override if self.score_override is not None else max(0.60, min(0.98, 1.0 - thr_pct / 100.0))
+                    min_score = self.score_override if self.score_override is not None else max(0.45, min(0.90, 1.0 - (thr_pct * 2.25) / 100.0))
 
                     area = (
                         int(c.get("areaLeft", 0)),
@@ -688,11 +689,12 @@ class SmartAutoClickerEngine:
                 x1, y1, x2, y2 = 0, 0, W, H
             else:
                 al, at, ar, ab = cond.area
-                pad_x = int(round(120 * sx))
+                pad_left = int(round(120 * sx))
+                pad_right = int(round(320 * sx))  # nới sang phải để bắt luôn vị trí thứ 3-4 nếu bị chèn icon trước
                 pad_y = int(round(180 * sy))
-                x1 = int(round(al * sx)) - pad_x
+                x1 = int(round(al * sx)) - pad_left
                 y1 = int(round(at * sy)) - pad_y
-                x2 = int(round(ar * sx)) + pad_x
+                x2 = int(round(ar * sx)) + pad_right
                 y2 = int(round(ab * sy)) + pad_y
             m = self._match_in_roi(frame, cond, x1, y1, x2, y2, cond.min_score, downscale=1.0)
             if m is None:
@@ -711,7 +713,7 @@ class SmartAutoClickerEngine:
         for cond in self.conditions:
             if cond.detection_type == 2:
                 continue
-            strict_score = max(cond.min_score, 0.84)
+            strict_score = max(cond.min_score + 0.05, 0.60)
             m = self._match_in_roi(
                 frame, cond,
                 0, int(H * 0.15), int(W * 0.65), int(H * 0.85),
@@ -1101,7 +1103,7 @@ def main():
                     help="thư mục SmartAutoClicker-Backup chứa JSON + PNG")
     ap.add_argument("--sac-score", type=float, default=None,
                     help="ghi đè ngưỡng khớp OpenCV (0.0-1.0), để trống = lấy theo JSON")
-    ap.add_argument("--sac-delay", type=float, default=1.5,
+    ap.add_argument("--sac-delay", type=float, default=2,
                     help="chờ bao nhiêu giây sau khi skip() xong mới bắt đầu quét ảnh")
     ap.add_argument("--sac-retries", type=int, default=3,
                     help="số lần chụp/quét tối đa cho mỗi máy")
