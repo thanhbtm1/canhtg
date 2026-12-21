@@ -132,10 +132,20 @@
   function wasRewarded() { return S.session ? lsGet(rewardedKey(), '') === '1' : false; }
   function markRewarded() { if (S.session) lsSet(rewardedKey(), '1'); }
 
-  function handleWinnersResponse(data) {
-    if (!Array.isArray(data)) return;
+  function handleWinnersResponse(data, urlStr, via) {
+    try {
+      console.log('[T4][WINNERS] via=' + (via || '?') + ' url=' + (urlStr || '?'));
+      console.log('[T4][WINNERS] raw data =', data);
+      console.log('[T4][WINNERS] ID_SET =', Array.from(ID_SET));
+    } catch (e) { }
+
+    if (!Array.isArray(data)) {
+      log('WINNERS: data không phải Array (' + (typeof data) + ') -> xem F12 Console');
+      return;
+    }
     if (S.rewardCaptured || wasRewarded()) {
       S.rewardCaptured = true;
+      log('WINNERS: bỏ qua (phiên này đã cộng xu rồi)');
       return;
     }
 
@@ -151,10 +161,7 @@
       const coins = Number(String(parts[2]).trim());
       if (!Number.isFinite(coins) || coins <= 0) return;
 
-      if (!hasFilter) {
-        // Nếu chưa nhập ID nào thì không cộng nhầm xu người khác
-        return;
-      }
+      if (!hasFilter) return;
       if (ID_SET.has(entryId)) {
         sessionCoins += coins;
         matchedCount++;
@@ -208,12 +215,13 @@
   }
 
   /* ------------------------------------------------------------------ 2. hook fetch & XHR (chỉ bắt response, không tự gửi) */
+  try { console.log('[T4] Hooked fetch & XHR on', W.location.href); } catch (e) { }
   const origFetch = W.fetch;
   if (typeof origFetch === 'function') {
     W.fetch = function (input, init) {
       let urlStr = (input && input.url) ? input.url : String(input);
       const isVerify = urlStr.indexOf('/verify') !== -1;
-      const isWinners = urlStr.indexOf('/box/winners') !== -1;
+      const isWinners = urlStr.toLowerCase().indexOf('winners') !== -1;
 
       if (isVerify && CFG.forcedD) {
         try {
@@ -229,18 +237,33 @@
 
       if ((isVerify || isWinners) && p && typeof p.then === 'function') {
         p.then(function (r) {
-          if (!r || !r.ok) return;
-          r.clone().json().then(function (d) {
-            if (isVerify && d && d.room_id) setRoom(d.room_id);
-            if (isWinners) handleWinnersResponse(d);
-          }).catch(function () { });
+          if (!r) return;
+          if (isWinners) {
+            try { console.log('[T4][FETCH] winners status=' + r.status + ' ok=' + r.ok + ' url=' + urlStr); } catch (e) { }
+          }
+          r.clone().text().then(function (rawTxt) {
+            if (isWinners) {
+              try { console.log('[T4][FETCH] winners RAW TEXT =', rawTxt); } catch (e) { }
+            }
+            let d = null;
+            try { d = JSON.parse(rawTxt); } catch (e) {
+              if (isWinners) log('WINNERS fetch không phải JSON (xem F12)');
+              return;
+            }
+            if (isVerify && r.ok && d && d.room_id) setRoom(d.room_id);
+            if (isWinners) handleWinnersResponse(d, urlStr, 'fetch');
+          }).catch(function (err) {
+            if (isWinners) {
+              try { console.log('[T4][FETCH] read clone error =', err); } catch (e) { }
+            }
+          });
         }).catch(function () { });
       }
       return p;
     };
   }
 
-  // Dự phòng nếu web gọi /box/winners bằng XMLHttpRequest
+  // Dự phòng nếu web gọi winners bằng XMLHttpRequest
   const OrigXHR = W.XMLHttpRequest;
   if (OrigXHR && OrigXHR.prototype) {
     const origOpen = OrigXHR.prototype.open;
@@ -251,14 +274,23 @@
     };
     OrigXHR.prototype.send = function () {
       const urlStr = this.__t4Url || '';
-      if (urlStr.indexOf('/box/winners') !== -1 || urlStr.indexOf('/verify') !== -1) {
+      const isVerify = urlStr.indexOf('/verify') !== -1;
+      const isWinners = urlStr.toLowerCase().indexOf('winners') !== -1;
+      if (isVerify || isWinners) {
         this.addEventListener('load', function () {
           try {
-            if (this.status < 200 || this.status >= 300) return;
+            if (isWinners) {
+              console.log('[T4][XHR] winners status=' + this.status + ' url=' + urlStr);
+              console.log('[T4][XHR] winners RAW TEXT =', this.responseText);
+            }
             const d = JSON.parse(this.responseText);
-            if (urlStr.indexOf('/verify') !== -1 && d && d.room_id) setRoom(d.room_id);
-            if (urlStr.indexOf('/box/winners') !== -1) handleWinnersResponse(d);
-          } catch (e) { }
+            if (isVerify && this.status >= 200 && this.status < 300 && d && d.room_id) setRoom(d.room_id);
+            if (isWinners) handleWinnersResponse(d, urlStr, 'xhr');
+          } catch (e) {
+            if (isWinners) {
+              try { console.log('[T4][XHR] parse error =', e); } catch (e2) { }
+            }
+          }
         });
       }
       return origSend.apply(this, arguments);
@@ -373,10 +405,9 @@
     p.style.cssText = [
       'position:fixed', 'left:50%', 'top:50%', 'transform:translate(-50%,-50%)',
       'z-index:2147483647', 'width:min(540px, 94vw)', 'max-height:94vh', 'overflow:auto',
-      'background:rgba(10,16,28,.97)', 'color:#e2e8f0', 'padding:18px 20px',
+      'background:#0a101c', 'color:#e2e8f0', 'padding:18px 20px',
       'border-radius:18px', 'font:14px/1.45 ui-monospace,Consolas,monospace',
-      'box-shadow:0 20px 60px rgba(0,0,0,.75)', 'border:1px solid #264875',
-      'backdrop-filter:blur(10px)'
+      'box-shadow:0 16px 40px rgba(0,0,0,.65)', 'border:1px solid #264875'
     ].join(';');
 
     const inputStyle = 'flex:1;min-width:0;padding:9px 11px;border-radius:8px;border:1px solid #334155;background:#0f172a;font-weight:700;font-size:13.5px;outline:none';
@@ -454,7 +485,7 @@
     modal.id = 't4-id-modal';
     modal.style.cssText = [
       'display:none', 'position:fixed', 'inset:0', 'z-index:2147483647',
-      'background:rgba(0,0,0,.65)', 'backdrop-filter:blur(4px)',
+      'background:rgba(0,0,0,.72)',
       'align-items:center', 'justify-content:center', 'padding:16px'
     ].join(';');
     modal.innerHTML =
@@ -727,19 +758,44 @@
     elStatus.style.color = c || '#94a3b8';
   }
 
+  const _painted = { remain: null, last: null, total: null, note: null, ids: null, arm: null };
+
   function paint() {
     if (elRemain) {
-      elRemain.textContent = (S.lastRemain === null) ? '—' : (S.lastRemain / 1000).toFixed(2) + 's';
+      const rTxt = (S.lastRemain === null) ? '—' : (S.lastRemain / 1000).toFixed(2) + 's';
+      if (rTxt !== _painted.remain) {
+        _painted.remain = rTxt;
+        elRemain.textContent = rTxt;
+      }
     }
-    if (elLastCoins) elLastCoins.textContent = S.lastCoins.toLocaleString('vi-VN') + ' XU';
-    if (elTotalCoins) elTotalCoins.textContent = S.totalCoins.toLocaleString('vi-VN') + ' XU';
-    if (elRewardNote) elRewardNote.textContent = S.lastRewardStatus || 'Chờ response /box/winners…';
-    if (btnIds) btnIds.textContent = '📋 IDs (' + ID_SET.size + ')';
+    if (elLastCoins && S.lastCoins !== _painted.last) {
+      _painted.last = S.lastCoins;
+      elLastCoins.textContent = S.lastCoins.toLocaleString('vi-VN') + ' XU';
+    }
+    if (elTotalCoins && S.totalCoins !== _painted.total) {
+      _painted.total = S.totalCoins;
+      elTotalCoins.textContent = S.totalCoins.toLocaleString('vi-VN') + ' XU';
+    }
+    if (elRewardNote) {
+      const nTxt = S.lastRewardStatus || 'Chờ response /box/winners…';
+      if (nTxt !== _painted.note) {
+        _painted.note = nTxt;
+        elRewardNote.textContent = nTxt;
+      }
+    }
+    if (btnIds && ID_SET.size !== _painted.ids) {
+      _painted.ids = ID_SET.size;
+      btnIds.textContent = '📋 IDs (' + ID_SET.size + ')';
+    }
     if (btnArm) {
-      btnArm.textContent = S.fired ? 'ĐÃ BẮN' : (S.armed ? 'ĐÃ HẸN' : 'ARM');
-      btnArm.style.background = S.fired ? 'linear-gradient(135deg,#64748b,#334155)'
-        : (S.armed ? 'linear-gradient(135deg,#f59e0b,#b45309)'
-          : 'linear-gradient(135deg,#22c55e,#15803d)');
+      const armKey = S.fired ? 'fired' : (S.armed ? 'armed' : 'idle');
+      if (armKey !== _painted.arm) {
+        _painted.arm = armKey;
+        btnArm.textContent = S.fired ? 'ĐÃ BẮN' : (S.armed ? 'ĐÃ HẸN' : 'ARM');
+        btnArm.style.background = S.fired ? 'linear-gradient(135deg,#64748b,#334155)'
+          : (S.armed ? 'linear-gradient(135deg,#f59e0b,#b45309)'
+            : 'linear-gradient(135deg,#22c55e,#15803d)');
+      }
     }
   }
 
@@ -803,7 +859,7 @@
   function scheduleCloseAfterReward() {
     if (closeScheduled) return;
     closeScheduled = true;
-    setStatus('Đã tới mốc — chờ /box/winners…', '#4ade80');
+    // setStatus('Đã tới mốc — chờ /box/winners…', '#4ade80');
     // setTimeout(function () {
     //   setStatus('Hoàn tất — tự đóng sau 2s', '#4ade80');
     //   setTimeout(() => window.close(), 2000);
