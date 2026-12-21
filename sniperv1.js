@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         T4 Sniper v4 - Full (Force D + Mở Live + ARM + Winners Xu)
+// @name         T4 Sniper v5 - Full (Force D + Mở Live + ARM + Winners Xu)
 // @namespace    local.t4sniper
 // @version      4.2.0
 // @description  Ép d= trên /verify, bắt response /box/winners tính xu theo danh sách ID, UI lớn phủ màn hình & kéo khi thu gọn.
