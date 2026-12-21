@@ -24,6 +24,7 @@
   const KEY_SRV = 'srv';
   const KEY_D = 'forceD';
   const KEY_LEAD = 't4_lead_ms';
+  const KEY_WIN_DELAY = 't4_win_delay_ms';
   const KEY_ID_LIST = 't4_id_list';
   const KEY_ID_STATS = 't4_id_stats';
   const KEY_LAST_COINS = 't4_last_coins';
@@ -90,6 +91,12 @@
       if (raw === '') return 1000;
       const v = Number(raw);
       return Number.isFinite(v) ? v : 1000;
+    })(),
+    winDelayMs: (function () {
+      const raw = lsGet(KEY_WIN_DELAY, '');
+      if (raw === '') return 1500;
+      const v = Number(raw);
+      return (Number.isFinite(v) && v >= 0) ? Math.min(15000, Math.round(v)) : 1500;
     })(),
     minArmMs: 150,
     tickMs: 100,
@@ -383,6 +390,7 @@
   function syncForcedDToPage() {
     try {
       W.postMessage({ __t4Cmd: 'setD', d: CFG.forcedD || '' }, '*');
+      W.postMessage({ __t4Cmd: 'setWinDelay', ms: CFG.winDelayMs || 0 }, '*');
     } catch (e) { }
   }
 
@@ -391,6 +399,10 @@
     if (!msg || typeof msg !== 'object' || !msg.__t4Evt) return;
     if (msg.__t4Evt === 'ready') {
       syncForcedDToPage();
+      return;
+    }
+    if (msg.__t4Evt === 'winners_delay') {
+      log('Giữ /winners lại ' + (msg.ms || 0) + 'ms rồi mới gửi lên server…');
       return;
     }
     if (msg.__t4Evt === 'verify') {
@@ -421,10 +433,12 @@
       const code = '(function(){' +
         'if(window.__T4_PAGE_HOOK__)return;window.__T4_PAGE_HOOK__=true;' +
         'var forcedD=' + JSON.stringify(CFG.forcedD || '') + ';' +
+        'var winDelayMs=' + Number(CFG.winDelayMs || 0) + ';' +
         String.raw`
 window.addEventListener("message",function(e){
   var m=e&&e.data;if(!m)return;
   if(m.__t4Cmd==="setD")forcedD=String(m.d||"").trim();
+  if(m.__t4Cmd==="setWinDelay"){var v=Number(m.ms);winDelayMs=(isFinite(v)&&v>=0)?Math.min(15000,Math.round(v)):0;}
 });
 function isWinUrl(u){return /\/(?:[\w-]+\/)*winners(?:[\/?#]|$)/i.test(String(u||""));}
 var origFetch=window.fetch;
@@ -436,22 +450,33 @@ window.fetch=function(input,init){
   if(isVerify&&forcedD){
     try{var u=new URL(urlStr,location.origin);u.searchParams.set("d",forcedD);var nu=u.toString();input=(input&&input.url)?new Request(nu,input):nu;urlStr=nu;}catch(e){}
   }
-  var p=origFetch.call(this,input,init);
-  if((isVerify||isWinners)&&p&&typeof p.then==="function"){
+  function attachTap(p, viaLabel){
+    if(!(isVerify||isWinners)||!p||typeof p.then!=="function")return p;
     return p.then(function(r){
       try{
         if(r){
           var cl=r.clone();
           cl.text().then(function(txt){
             if(isVerify&&r.ok)window.postMessage({__t4Evt:"verify",raw:txt,url:urlStr,via:"fetch"},"*");
-            if(isWinners)window.postMessage({__t4Evt:"winners",raw:txt,url:urlStr,status:r.status,via:"fetch"},"*");
+            if(isWinners)window.postMessage({__t4Evt:"winners",raw:txt,url:urlStr,status:r.status,via:viaLabel},"*");
           }).catch(function(err){if(isWinners)window.postMessage({__t4Evt:"winners_err",err:String(err)},"*");});
         }
       }catch(err2){if(isWinners)window.postMessage({__t4Evt:"winners_err",err:String(err2)},"*");}
       return r;
     });
   }
-  return p;
+  if(isWinners&&winDelayMs>0){
+    var self=this, delay=winDelayMs;
+    window.postMessage({__t4Evt:"winners_delay",ms:delay,url:urlStr},"*");
+    return new Promise(function(resolve,reject){
+      setTimeout(function(){
+        try{
+          attachTap(origFetch.call(self,input,init),"fetch+"+delay+"ms").then(resolve,reject);
+        }catch(err){reject(err);}
+      },delay);
+    });
+  }
+  return attachTap(origFetch.call(this,input,init),"fetch");
 };
 }
 var OrigXHR=window.XMLHttpRequest;
@@ -648,12 +673,21 @@ window.postMessage({__t4Evt:"ready"},"*");
       '    <button id="t4-d-save" style="' + saveBtnStyle + '">Lưu</button>' +
       '  </div>' +
 
-      '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px">' +
+      '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
       '    <span style="color:#94a3b8;font-weight:700">lead (bắn sớm +ms):</span>' +
       '    <div style="display:flex;align-items:center;gap:5px">' +
       '      <button id="t4-lead-minus" style="padding:6px 12px;border:0;border-radius:6px;background:#334155;color:#fff;font-weight:800;cursor:pointer">-</button>' +
       '      <input id="t4-lead-input" type="number" step="10" style="width:82px;padding:6px 8px;text-align:center;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#38bdf8;font-weight:700;font-size:14px">' +
       '      <button id="t4-lead-plus" style="padding:6px 12px;border:0;border-radius:6px;background:#334155;color:#fff;font-weight:800;cursor:pointer">+</button>' +
+      '    </div>' +
+      '  </div>' +
+
+      '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px">' +
+      '    <span style="color:#94a3b8;font-weight:700">trễ /winners (ms):</span>' +
+      '    <div style="display:flex;align-items:center;gap:5px">' +
+      '      <button id="t4-wdel-minus" style="padding:6px 12px;border:0;border-radius:6px;background:#334155;color:#fff;font-weight:800;cursor:pointer">-</button>' +
+      '      <input id="t4-wdel-input" type="number" min="0" max="15000" step="100" style="width:82px;padding:6px 8px;text-align:center;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#fbbf24;font-weight:700;font-size:14px">' +
+      '      <button id="t4-wdel-plus" style="padding:6px 12px;border:0;border-radius:6px;background:#334155;color:#fff;font-weight:800;cursor:pointer">+</button>' +
       '    </div>' +
       '  </div>' +
 
@@ -962,6 +996,21 @@ window.postMessage({__t4Evt:"ready"},"*");
     elLead.addEventListener('change', () => updateLead(elLead.value));
     document.getElementById('t4-lead-minus').addEventListener('click', () => updateLead(CFG.leadMs - 10));
     document.getElementById('t4-lead-plus').addEventListener('click', () => updateLead(CFG.leadMs + 10));
+
+    const elWDel = document.getElementById('t4-wdel-input');
+    function updateWinDelay(val) {
+      const n = Math.max(0, Math.min(15000, Math.round(Number(val))));
+      if (!Number.isFinite(n)) return;
+      CFG.winDelayMs = n;
+      elWDel.value = n;
+      lsSet(KEY_WIN_DELAY, n);
+      syncForcedDToPage();
+      log('trễ /winners = ' + n + 'ms');
+    }
+    elWDel.value = CFG.winDelayMs;
+    elWDel.addEventListener('change', () => updateWinDelay(elWDel.value));
+    document.getElementById('t4-wdel-minus').addEventListener('click', () => updateWinDelay(CFG.winDelayMs - 500));
+    document.getElementById('t4-wdel-plus').addEventListener('click', () => updateWinDelay(CFG.winDelayMs + 500));
   }
 
   function setStatus(t, c) {
