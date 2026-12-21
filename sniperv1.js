@@ -214,88 +214,106 @@
     paint();
   }
 
-  /* ------------------------------------------------------------------ 2. hook fetch & XHR (chỉ bắt response, không tự gửi) */
-  try { console.log('[T4] Hooked fetch & XHR on', W.location.href); } catch (e) { }
-  const origFetch = W.fetch;
-  if (typeof origFetch === 'function') {
-    W.fetch = function (input, init) {
-      let urlStr = (input && input.url) ? input.url : String(input);
-      const isVerify = urlStr.indexOf('/verify') !== -1;
-      const isWinners = urlStr.toLowerCase().indexOf('winners') !== -1;
-
-      if (isVerify && CFG.forcedD) {
-        try {
-          const u = new URL(urlStr, W.location.origin);
-          u.searchParams.set('d', CFG.forcedD);
-          const nu = u.toString();
-          input = (input && input.url) ? new W.Request(nu, input) : nu;
-          urlStr = nu;
-        } catch (e) { }
-      }
-
-      const p = origFetch.call(this, input, init);
-
-      if ((isVerify || isWinners) && p && typeof p.then === 'function') {
-        p.then(function (r) {
-          if (!r) return;
-          if (isWinners) {
-            try { console.log('[T4][FETCH] winners status=' + r.status + ' ok=' + r.ok + ' url=' + urlStr); } catch (e) { }
-          }
-          r.clone().text().then(function (rawTxt) {
-            if (isWinners) {
-              try { console.log('[T4][FETCH] winners RAW TEXT =', rawTxt); } catch (e) { }
-            }
-            let d = null;
-            try { d = JSON.parse(rawTxt); } catch (e) {
-              if (isWinners) log('WINNERS fetch không phải JSON (xem F12)');
-              return;
-            }
-            if (isVerify && r.ok && d && d.room_id) setRoom(d.room_id);
-            if (isWinners) handleWinnersResponse(d, urlStr, 'fetch');
-          }).catch(function (err) {
-            if (isWinners) {
-              try { console.log('[T4][FETCH] read clone error =', err); } catch (e) { }
-            }
-          });
-        }).catch(function () { });
-      }
-      return p;
-    };
+  /* ------------------------------------------------------------------ 2. hook fetch & XHR trong page-world (tương thích 100% Firefox Android + Chrome) */
+  function syncForcedDToPage() {
+    try {
+      W.postMessage({ __t4Cmd: 'setD', d: CFG.forcedD || '' }, '*');
+    } catch (e) { }
   }
 
-  // Dự phòng nếu web gọi winners bằng XMLHttpRequest
-  const OrigXHR = W.XMLHttpRequest;
-  if (OrigXHR && OrigXHR.prototype) {
-    const origOpen = OrigXHR.prototype.open;
-    const origSend = OrigXHR.prototype.send;
-    OrigXHR.prototype.open = function (method, url) {
-      this.__t4Url = String(url || '');
-      return origOpen.apply(this, arguments);
-    };
-    OrigXHR.prototype.send = function () {
-      const urlStr = this.__t4Url || '';
-      const isVerify = urlStr.indexOf('/verify') !== -1;
-      const isWinners = urlStr.toLowerCase().indexOf('winners') !== -1;
-      if (isVerify || isWinners) {
-        this.addEventListener('load', function () {
-          try {
-            if (isWinners) {
-              console.log('[T4][XHR] winners status=' + this.status + ' url=' + urlStr);
-              console.log('[T4][XHR] winners RAW TEXT =', this.responseText);
-            }
-            const d = JSON.parse(this.responseText);
-            if (isVerify && this.status >= 200 && this.status < 300 && d && d.room_id) setRoom(d.room_id);
-            if (isWinners) handleWinnersResponse(d, urlStr, 'xhr');
-          } catch (e) {
-            if (isWinners) {
-              try { console.log('[T4][XHR] parse error =', e); } catch (e2) { }
-            }
-          }
-        });
+  window.addEventListener('message', function (ev) {
+    const msg = ev && ev.data;
+    if (!msg || typeof msg !== 'object' || !msg.__t4Evt) return;
+    if (msg.__t4Evt === 'ready') {
+      syncForcedDToPage();
+      return;
+    }
+    if (msg.__t4Evt === 'verify') {
+      try {
+        const d = JSON.parse(msg.raw);
+        if (d && d.room_id) setRoom(d.room_id);
+      } catch (e) { }
+      return;
+    }
+    if (msg.__t4Evt === 'winners') {
+      try {
+        const d = JSON.parse(msg.raw);
+        log('Đã bắt ' + (msg.via || 'net') + ' winners (' + (Array.isArray(d) ? d.length : '?') + ' dòng)');
+        handleWinnersResponse(d, msg.url || '', msg.via || 'page');
+      } catch (e) {
+        log('WINNERS parse lỗi: ' + e.message);
       }
-      return origSend.apply(this, arguments);
-    };
+      return;
+    }
+    if (msg.__t4Evt === 'winners_err') {
+      log('WINNERS lỗi đọc: ' + (msg.err || '?'));
+    }
+  });
+
+  function injectPageHook() {
+    try {
+      const code =
+        '(function(){' +
+        'if(window.__T4_PAGE_HOOK__)return;window.__T4_PAGE_HOOK__=true;' +
+        'var forcedD=' + JSON.stringify(CFG.forcedD || '') + ';' +
+        'window.addEventListener("message",function(e){' +
+        'var m=e&&e.data;if(m&&m.__t4Cmd==="setD")forcedD=String(m.d||"").trim();' +
+        '});' +
+        'var origFetch=window.fetch;' +
+        'if(typeof origFetch==="function"){' +
+        'window.fetch=function(input,init){' +
+        'var urlStr=(input&&input.url)?input.url:String(input||"");' +
+        'var isVerify=urlStr.indexOf("/verify")!==-1;' +
+        'var isWinners=urlStr.toLowerCase().indexOf("winners")!==-1;' +
+        'if(isVerify&&forcedD){' +
+        'try{var u=new URL(urlStr,location.origin);u.searchParams.set("d",forcedD);var nu=u.toString();input=(input&&input.url)?new Request(nu,input):nu;urlStr=nu;}catch(e){}' +
+        '}' +
+        'var p=origFetch.call(this,input,init);' +
+        'if((isVerify||isWinners)&&p&&typeof p.then==="function"){' +
+        'p.then(function(r){' +
+        'if(!r)return;' +
+        'if(isWinners)try{console.log("[T4][FETCH] winners status="+r.status+" url="+urlStr);}catch(e){}' +
+        'r.clone().text().then(function(txt){' +
+        'if(isVerify&&r.ok)window.postMessage({__t4Evt:"verify",raw:txt,url:urlStr,via:"fetch"},"*");' +
+        'if(isWinners){try{console.log("[T4][FETCH] winners RAW =",txt);}catch(e){}window.postMessage({__t4Evt:"winners",raw:txt,url:urlStr,via:"fetch"},"*");}' +
+        '}).catch(function(err){' +
+        'if(isWinners)window.postMessage({__t4Evt:"winners_err",err:String(err)},"*");' +
+        '});' +
+        '}).catch(function(){});' +
+        '}' +
+        'return p;' +
+        '};' +
+        '}' +
+        'var OrigXHR=window.XMLHttpRequest;' +
+        'if(OrigXHR&&OrigXHR.prototype){' +
+        'var oo=OrigXHR.prototype.open,os=OrigXHR.prototype.send;' +
+        'OrigXHR.prototype.open=function(m,u){this.__t4u=String(u||"");return oo.apply(this,arguments);};' +
+        'OrigXHR.prototype.send=function(){' +
+        'var u=this.__t4u||"";' +
+        'var iv=u.indexOf("/verify")!==-1,iw=u.toLowerCase().indexOf("winners")!==-1;' +
+        'if(iv||iw){' +
+        'this.addEventListener("load",function(){' +
+        'try{' +
+        'if(iv&&this.status>=200&&this.status<300)window.postMessage({__t4Evt:"verify",raw:this.responseText,url:u,via:"xhr"},"*");' +
+        'if(iw)window.postMessage({__t4Evt:"winners",raw:this.responseText,url:u,via:"xhr"},"*");' +
+        '}catch(e){}' +
+        '});' +
+        '}' +
+        'return os.apply(this,arguments);' +
+        '};' +
+        '}' +
+        'window.postMessage({__t4Evt:"ready"},"*");' +
+        '})();';
+      const sc = document.createElement('script');
+      sc.textContent = code;
+      (document.head || document.documentElement).appendChild(sc);
+      sc.remove();
+      log('Hook page-world OK');
+    } catch (e) {
+      log('Hook lỗi: ' + e.message);
+    }
   }
+  injectPageHook();
 
   function setRoom(id) {
     const v = String(id).trim();
@@ -704,6 +722,7 @@
       const raw = elDInput.value.trim();
       CFG.forcedD = raw;
       lsSet(KEY_D, raw);
+      syncForcedDToPage();
       log('forceD = ' + (raw || '(trống)'));
     }
     document.getElementById('t4-d-save').addEventListener('click', saveD);
@@ -859,7 +878,7 @@
   function scheduleCloseAfterReward() {
     if (closeScheduled) return;
     closeScheduled = true;
-    // setStatus('Đã tới mốc — chờ /box/winners…', '#4ade80');
+    setStatus('Đã tới mốc — chờ /box/winners…', '#4ade80');
     // setTimeout(function () {
     //   setStatus('Hoàn tất — tự đóng sau 2s', '#4ade80');
     //   setTimeout(() => window.close(), 2000);
