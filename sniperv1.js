@@ -313,6 +313,12 @@
       log('Hook lỗi: ' + e.message);
     }
   }
+  /* ------------------------------------------------------------------ 4. tham chiếu DOM (khai báo var sớm tránh TDZ) */
+  var elStatus, elRemain, elLog, btnArm, elSrvInput, elDInput;
+  var elLastCoins, elTotalCoins, elRewardNote, btnIds, elIdModal, elIdTextarea;
+  var renderIdChipsFn = null;
+  var panelMinimized = false;
+
   injectPageHook();
 
   function setRoom(id) {
@@ -396,10 +402,6 @@
   }
 
   /* ------------------------------------------------------------------ 4. panel UI lớn + modal nhập ID */
-  let elStatus, elRemain, elLog, btnArm, elSrvInput, elDInput;
-  let elLastCoins, elTotalCoins, elRewardNote, btnIds, elIdModal, elIdTextarea;
-  let renderIdChipsFn = null;
-  let panelMinimized = false;
 
   function loadMiniPos() {
     try {
