@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         T4 Sniper v5 - Full (Force D + Mở Live + ARM + Winners Xu)
+// @name         T4 Sniper v4 - Full (Force D + Mở Live + ARM + Winners Xu)
 // @namespace    local.t4sniper
 // @version      4.2.0
 // @description  Ép d= trên /verify, bắt response /box/winners tính xu theo danh sách ID, UI lớn phủ màn hình & kéo khi thu gọn.
@@ -238,10 +238,11 @@
     if (msg.__t4Evt === 'winners') {
       try {
         const d = JSON.parse(msg.raw);
-        log('Đã bắt ' + (msg.via || 'net') + ' winners (' + (Array.isArray(d) ? d.length : '?') + ' dòng)');
+        const preview = String(msg.raw || '').slice(0, 140);
+        log('WINNERS(' + (Array.isArray(d) ? d.length : '?') + '): ' + preview);
         handleWinnersResponse(d, msg.url || '', msg.via || 'page');
       } catch (e) {
-        log('WINNERS parse lỗi: ' + e.message);
+        log('WINNERS lỗi JSON: ' + e.message + ' | ' + String(msg.raw || '').slice(0, 80));
       }
       return;
     }
@@ -333,7 +334,7 @@
   function log(s) {
     const line = new Date().toTimeString().slice(0, 8) + ' ' + s;
     S.logLines.push(line);
-    if (S.logLines.length > 6) S.logLines.shift();
+    if (S.logLines.length > 10) S.logLines.shift();
     try { console.log('[T4] ' + s); } catch (e) { }
     if (elLog) elLog.textContent = S.logLines.join('\n');
   }
