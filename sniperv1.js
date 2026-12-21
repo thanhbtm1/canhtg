@@ -7,6 +7,8 @@
 // @match        *://junb.io.vn/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @grant        unsafeWindow
 // @grant        window.close
 // @connect      *
@@ -26,15 +28,28 @@
   const KEY_TOTAL_COINS = 't4_total_coins';
   const KEY_LAST_STATUS = 't4_last_status';
 
+  const KEY_MINI_POS = 't4_mini_pos';
+
   function lsGet(k, fallback) {
     try {
       const v = localStorage.getItem(k);
-      return v === null ? fallback : v;
-    } catch (e) { return fallback; }
+      if (v !== null && v !== '') return v;
+    } catch (e) { }
+    try {
+      if (typeof GM_getValue === 'function') {
+        const gv = GM_getValue(k, null);
+        if (gv !== null && gv !== undefined && gv !== '') return String(gv);
+      }
+    } catch (e) { }
+    return fallback;
   }
 
   function lsSet(k, v) {
-    try { localStorage.setItem(k, String(v)); } catch (e) { }
+    const s = String(v);
+    try { localStorage.setItem(k, s); } catch (e) { }
+    try {
+      if (typeof GM_setValue === 'function') GM_setValue(k, s);
+    } catch (e) { }
   }
 
   function normalizeSrv(raw) {
@@ -117,7 +132,6 @@
     const v = String(id).trim();
     if (!v || v === S.room) return;
     S.room = v;
-    if (elRoomInput) elRoomInput.value = v;
     log('room_id = ' + v);
     paint();
   }
@@ -295,9 +309,23 @@
   }
 
   /* ------------------------------------------------------------------ 4. panel UI lớn */
-  let elStatus, elRoomInput, elRemain, elLog, btnArm, elSrvInput, elDInput;
+  let elStatus, elRemain, elLog, btnArm, elSrvInput, elDInput;
   let elLastCoins, elTotalCoins, elRewardNote;
   let panelMinimized = false;
+
+  function loadMiniPos() {
+    try {
+      const raw = lsGet(KEY_MINI_POS, '');
+      if (!raw) return { left: 14, top: 14 };
+      const j = JSON.parse(raw);
+      if (Number.isFinite(j.left) && Number.isFinite(j.top)) return j;
+    } catch (e) { }
+    return { left: 14, top: 14 };
+  }
+
+  function saveMiniPos(left, top) {
+    lsSet(KEY_MINI_POS, JSON.stringify({ left: Math.round(left), top: Math.round(top) }));
+  }
 
   function buildPanel() {
     if (document.getElementById('t4-panel')) return;
@@ -317,7 +345,7 @@
     const saveBtnStyle = 'padding:9px 14px;border:0;border-radius:8px;background:#1e3a5f;color:#e0f2fe;font-weight:700;cursor:pointer;font-size:13px';
 
     p.innerHTML =
-      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px">' +
+      '<div id="t4-header" style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;user-select:none">' +
       '  <div>' +
       '    <div style="color:#38bdf8;font-weight:900;font-size:18px">⚡ T4 Sniper v4.0</div>' +
       '    <div id="t4-status" style="color:#94a3b8;font-size:12.5px;margin-top:2px">đang khởi động…</div>' +
@@ -353,15 +381,10 @@
       '    <button id="t4-srv-save" style="' + saveBtnStyle + '">Lưu</button>' +
       '  </div>' +
 
-      '  <div style="display:flex;align-items:center;gap:7px;margin-bottom:8px">' +
+      '  <div style="display:flex;align-items:center;gap:7px;margin-bottom:12px">' +
       '    <span style="color:#94a3b8;width:46px;font-weight:700">d:</span>' +
       '    <input id="t4-d-input" placeholder="Để trống nếu không ép d=" style="' + inputStyle + ';color:#a78bfa">' +
       '    <button id="t4-d-save" style="' + saveBtnStyle + '">Lưu</button>' +
-      '  </div>' +
-
-      '  <div style="display:flex;align-items:center;gap:7px;margin-bottom:12px">' +
-      '    <span style="color:#94a3b8;width:46px;font-weight:700">room:</span>' +
-      '    <input id="t4-room-input" placeholder="Tự lấy từ /verify hoặc dán tay..." style="' + inputStyle + ';color:#fbbf24">' +
       '  </div>' +
 
       '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px">' +
@@ -385,10 +408,10 @@
 
     (document.body || document.documentElement).appendChild(p);
 
+    const elHeader = document.getElementById('t4-header');
     elStatus = document.getElementById('t4-status');
     elSrvInput = document.getElementById('t4-srv-input');
     elDInput = document.getElementById('t4-d-input');
-    elRoomInput = document.getElementById('t4-room-input');
     elRemain = document.getElementById('t4-remain');
     elLog = document.getElementById('t4-log');
     btnArm = document.getElementById('t4-arm');
@@ -398,24 +421,78 @@
 
     const elBody = document.getElementById('t4-body');
     const btnToggle = document.getElementById('t4-toggle');
+
+    // Cho phép kéo di chuyển bảng khi đang thu gọn (chuột & cảm ứng)
+    let dragging = false;
+    let dragOffX = 0, dragOffY = 0;
+
+    function startDrag(clientX, clientY) {
+      if (!panelMinimized) return;
+      const rect = p.getBoundingClientRect();
+      dragging = true;
+      dragOffX = clientX - rect.left;
+      dragOffY = clientY - rect.top;
+      elHeader.style.cursor = 'grabbing';
+    }
+    function moveDrag(clientX, clientY) {
+      if (!dragging || !panelMinimized) return;
+      const maxL = Math.max(0, W.innerWidth - p.offsetWidth);
+      const maxT = Math.max(0, W.innerHeight - p.offsetHeight);
+      const nl = Math.max(0, Math.min(maxL, clientX - dragOffX));
+      const nt = Math.max(0, Math.min(maxT, clientY - dragOffY));
+      p.style.left = nl + 'px';
+      p.style.top = nt + 'px';
+    }
+    function endDrag() {
+      if (!dragging) return;
+      dragging = false;
+      elHeader.style.cursor = panelMinimized ? 'grab' : 'default';
+      const rect = p.getBoundingClientRect();
+      saveMiniPos(rect.left, rect.top);
+    }
+
+    elHeader.addEventListener('mousedown', function (e) {
+      if (e.target === btnToggle) return;
+      startDrag(e.clientX, e.clientY);
+    });
+    W.addEventListener('mousemove', function (e) { moveDrag(e.clientX, e.clientY); });
+    W.addEventListener('mouseup', endDrag);
+
+    elHeader.addEventListener('touchstart', function (e) {
+      if (e.target === btnToggle || !e.touches[0]) return;
+      startDrag(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    W.addEventListener('touchmove', function (e) {
+      if (!dragging || !e.touches[0]) return;
+      moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    W.addEventListener('touchend', endDrag);
+
     btnToggle.addEventListener('click', function () {
       panelMinimized = !panelMinimized;
       elBody.style.display = panelMinimized ? 'none' : 'block';
       btnToggle.textContent = panelMinimized ? 'Mở rộng' : 'Ẩn gọn';
+      elHeader.style.marginBottom = panelMinimized ? '0' : '14px';
+      elHeader.style.cursor = panelMinimized ? 'grab' : 'default';
       if (panelMinimized) {
-        p.style.top = '14px';
-        p.style.left = '14px';
+        const pos = loadMiniPos();
+        const maxL = Math.max(0, W.innerWidth - 220);
+        const maxT = Math.max(0, W.innerHeight - 60);
+        p.style.left = Math.max(0, Math.min(maxL, pos.left)) + 'px';
+        p.style.top = Math.max(0, Math.min(maxT, pos.top)) + 'px';
         p.style.transform = 'none';
         p.style.width = 'auto';
+        p.style.padding = '10px 14px';
       } else {
         p.style.left = '50%';
         p.style.top = '50%';
         p.style.transform = 'translate(-50%,-50%)';
         p.style.width = 'min(540px, 94vw)';
+        p.style.padding = '18px 20px';
       }
     });
 
-    // srv (mặc định rỗng nếu chưa có trong localStorage)
+    // srv (lấy từ localStorage / GM storage, mặc định rỗng)
     elSrvInput.value = CFG.srvRaw;
     function saveSrv() {
       const raw = elSrvInput.value.trim();
@@ -428,7 +505,7 @@
     document.getElementById('t4-srv-save').addEventListener('click', saveSrv);
     elSrvInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') saveSrv(); });
 
-    // d / forceD (mặc định rỗng nếu chưa có trong localStorage)
+    // d / forceD (lấy từ localStorage / GM storage, mặc định rỗng)
     elDInput.value = CFG.forcedD;
     function saveD() {
       const raw = elDInput.value.trim();
@@ -439,16 +516,10 @@
     document.getElementById('t4-d-save').addEventListener('click', saveD);
     elDInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') saveD(); });
 
-    if (S.room) elRoomInput.value = S.room;
-    elRoomInput.addEventListener('input', function () {
-      const m = elRoomInput.value.match(/\d{15,22}/);
-      S.room = m ? m[0] : elRoomInput.value.trim();
-    });
-
     document.getElementById('t4-reset-coins').addEventListener('click', resetCoins);
 
     document.getElementById('t4-open').addEventListener('click', function () {
-      const rid = (S.room || elRoomInput.value || '').trim();
+      const rid = (S.room || '').trim();
       if (!rid) { setStatus('Chưa có room_id!', '#f87171'); return; }
       api('/open?room=' + encodeURIComponent(rid))
         .then(() => { setStatus('Đã mở live!', '#38bdf8'); log('open room ' + rid); })
