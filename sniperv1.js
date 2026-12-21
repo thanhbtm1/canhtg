@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         T4 Sniper v4 - Full (Force D + Mở Live + ARM + Winners Xu)
+// @name         T4 Sniper v5 - Full (Force D + Mở Live + ARM + Winners Xu)
 // @namespace    local.t4sniper
 // @version      4.2.0
 // @description  Ép d= trên /verify, bắt response /box/winners tính xu theo danh sách ID, UI lớn phủ màn hình & kéo khi thu gọn.
@@ -151,6 +151,7 @@
 
     let sessionCoins = 0;
     let matchedCount = 0;
+    let validRows = 0;
     const hasFilter = ID_SET.size > 0;
 
     data.forEach(function (entry) {
@@ -159,8 +160,9 @@
       if (parts.length < 3) return;
       const entryId = normalizeId(parts[1]);
       const coins = Number(String(parts[2]).trim());
-      if (!Number.isFinite(coins) || coins <= 0) return;
+      if (!entryId || !Number.isFinite(coins) || coins <= 0) return;
 
+      validRows++;
       if (!hasFilter) return;
       if (ID_SET.has(entryId)) {
         sessionCoins += coins;
@@ -172,9 +174,16 @@
       }
     });
 
+    if (validRows === 0) {
+      S.lastRewardStatus = 'WINNERS rỗng (chưa có kết quả)';
+      log('WINNERS rỗng — không khoá phiên, chờ lần trả về tiếp theo');
+      paint();
+      return;
+    }
+
     if (!hasFilter) {
       S.lastRewardStatus = 'Đã bắt /box/winners nhưng chưa nhập danh sách ID';
-      log('Đã bắt /box/winners (' + data.length + ' dòng) — chưa nhập ID!');
+      log('Đã bắt /box/winners (' + validRows + ' dòng hợp lệ) — chưa nhập ID!');
       paint();
       return;
     }
@@ -239,10 +248,16 @@
       try {
         const d = JSON.parse(msg.raw);
         const preview = String(msg.raw || '').slice(0, 140);
-        log('WINNERS(' + (Array.isArray(d) ? d.length : '?') + '): ' + preview);
-        handleWinnersResponse(d, msg.url || '', msg.via || 'page');
+        log('WINNERS[HTTP ' + (msg.status || '?') + '](' + (Array.isArray(d) ? d.length : '?') + '): ' + preview);
+        const leftNow = S.endMs ? remainMs() : -99999;
+        if (leftNow > -1000) {
+          S.pendingWinners = { data: d, url: msg.url || '', via: msg.via || 'page' };
+          log('WINNERS: giữ tạm, chờ đồng hồ về -1s mới tính xu…');
+        } else {
+          handleWinnersResponse(d, msg.url || '', msg.via || 'page');
+        }
       } catch (e) {
-        log('WINNERS lỗi JSON: ' + e.message + ' | ' + String(msg.raw || '').slice(0, 80));
+        log('WINNERS[HTTP ' + (msg.status || '?') + '] lỗi JSON: ' + e.message + ' | ' + String(msg.raw || '').slice(0, 80));
       }
       return;
     }
@@ -276,7 +291,7 @@
         'if(isWinners)try{console.log("[T4][FETCH] winners status="+r.status+" url="+urlStr);}catch(e){}' +
         'r.clone().text().then(function(txt){' +
         'if(isVerify&&r.ok)window.postMessage({__t4Evt:"verify",raw:txt,url:urlStr,via:"fetch"},"*");' +
-        'if(isWinners){try{console.log("[T4][FETCH] winners RAW =",txt);}catch(e){}window.postMessage({__t4Evt:"winners",raw:txt,url:urlStr,via:"fetch"},"*");}' +
+        'if(isWinners){try{console.log("[T4][FETCH] winners RAW =",txt);}catch(e){}window.postMessage({__t4Evt:"winners",raw:txt,url:urlStr,status:r.status,via:"fetch"},"*");}' +
         '}).catch(function(err){' +
         'if(isWinners)window.postMessage({__t4Evt:"winners_err",err:String(err)},"*");' +
         '});' +
@@ -296,7 +311,7 @@
         'this.addEventListener("load",function(){' +
         'try{' +
         'if(iv&&this.status>=200&&this.status<300)window.postMessage({__t4Evt:"verify",raw:this.responseText,url:u,via:"xhr"},"*");' +
-        'if(iw)window.postMessage({__t4Evt:"winners",raw:this.responseText,url:u,via:"xhr"},"*");' +
+        'if(iw)window.postMessage({__t4Evt:"winners",raw:this.responseText,url:u,status:this.status,via:"xhr"},"*");' +
         '}catch(e){}' +
         '});' +
         '}' +
@@ -894,6 +909,11 @@
     S.lastRemain = left;
     paint();
 
+    if (S.pendingWinners && left <= -1000) {
+      const pw = S.pendingWinners;
+      S.pendingWinners = null;
+      handleWinnersResponse(pw.data, pw.url, pw.via);
+    }
     if (!S.fired && left <= 0 && S.armed) {
       S.fired = true; markFired();
       scheduleCloseAfterReward();
