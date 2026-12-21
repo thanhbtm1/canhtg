@@ -158,25 +158,32 @@
       if (typeof entry !== 'string') return;
       const parts = entry.split('/');
       if (parts.length < 3) return;
+      const uid = normalizeId(parts[0]);
       const entryId = normalizeId(parts[1]);
       const coins = Number(String(parts[2]).trim());
-      if (!entryId || !Number.isFinite(coins) || coins <= 0) return;
+      if ((!entryId && !uid) || !Number.isFinite(coins) || coins <= 0) return;
 
       validRows++;
       if (!hasFilter) return;
-      if (ID_SET.has(entryId)) {
+      const matchedKey = ID_SET.has(entryId) ? entryId : (ID_SET.has(uid) ? uid : '');
+      if (matchedKey) {
         sessionCoins += coins;
         matchedCount++;
-        const cur = ID_STATS[entryId] || { coins: 0, wins: 0 };
+        const cur = ID_STATS[matchedKey] || { coins: 0, wins: 0 };
         cur.coins = Math.round((Number(cur.coins) || 0) + coins);
         cur.wins = (Number(cur.wins) || 0) + 1;
-        ID_STATS[entryId] = cur;
+        ID_STATS[matchedKey] = cur;
       }
     });
 
     if (validRows === 0) {
-      S.lastRewardStatus = 'WINNERS rỗng (chưa có kết quả)';
-      log('WINNERS rỗng — không khoá phiên');
+      S.lastCoins = 0;
+      lsSet(KEY_LAST_COINS, 0);
+      S.lastRewardStatus = hasFilter
+        ? ('0/' + ID_SET.size + ' acc trúng (+0 XU) • rỗng')
+        : 'WINNERS rỗng (chưa có kết quả)';
+      lsSet(KEY_LAST_STATUS, S.lastRewardStatus);
+      log('WINNERS rỗng (0 người trúng hộp này)');
       paint();
       return false;
     }
@@ -248,22 +255,10 @@
     }
     if (msg.__t4Evt === 'winners') {
       try {
-        // Lần đầu bắt được (rỗng hay không): bỏ qua, đợi 1s rồi gọi lại 1 lần để lấy kết quả mới nhất
-        if (msg.via !== 'retry') {
-          if (!S.winnersRetried && msg.url && !S.rewardCaptured) {
-            S.winnersRetried = true;
-            log('WINNERS[lần 1] đã bắt URL — đợi 1s gọi lại lấy mảng sau…');
-            setTimeout(function () {
-              if (S.rewardCaptured) return;
-              W.postMessage({ __t4Cmd: 'refetchWinners', url: msg.url }, '*');
-            }, 1000);
-          }
-          return;
-        }
         const d = JSON.parse(msg.raw);
         const preview = String(msg.raw || '').slice(0, 140);
         log('WINNERS[HTTP ' + (msg.status || '?') + '](' + (Array.isArray(d) ? d.length : '?') + '): ' + preview);
-        handleWinnersResponse(d, msg.url || '', 'retry');
+        handleWinnersResponse(d, msg.url || '', msg.via || 'page');
       } catch (e) {
         log('WINNERS[HTTP ' + (msg.status || '?') + '] lỗi JSON: ' + e.message + ' | ' + String(msg.raw || '').slice(0, 80));
       }
@@ -283,33 +278,36 @@
         'window.addEventListener("message",function(e){' +
         'var m=e&&e.data;if(!m)return;' +
         'if(m.__t4Cmd==="setD")forcedD=String(m.d||"").trim();' +
-        'if(m.__t4Cmd==="refetchWinners"&&m.url&&typeof origFetch==="function"){' +
-        'origFetch(m.url,{cache:"no-store"}).then(function(r){' +
-        'return r.text().then(function(txt){window.postMessage({__t4Evt:"winners",raw:txt,url:m.url,status:r.status,via:"retry"},"*");});' +
-        '}).catch(function(err){window.postMessage({__t4Evt:"winners_err",err:String(err)},"*");});' +
-        '}' +
         '});' +
+        'function isWinUrl(u){return /\\/winners(?:\\?|$)/i.test(String(u||""));}' +
         'var origFetch=window.fetch;' +
         'if(typeof origFetch==="function"){' +
         'window.fetch=function(input,init){' +
         'var urlStr=(input&&input.url)?input.url:String(input||"");' +
         'var isVerify=urlStr.indexOf("/verify")!==-1;' +
-        'var isWinners=urlStr.toLowerCase().indexOf("winners")!==-1;' +
+        'var isWinners=isWinUrl(urlStr);' +
         'if(isVerify&&forcedD){' +
         'try{var u=new URL(urlStr,location.origin);u.searchParams.set("d",forcedD);var nu=u.toString();input=(input&&input.url)?new Request(nu,input):nu;urlStr=nu;}catch(e){}' +
         '}' +
         'var p=origFetch.call(this,input,init);' +
         'if((isVerify||isWinners)&&p&&typeof p.then==="function"){' +
-        'p.then(function(r){' +
-        'if(!r)return;' +
+        'return p.then(function(r){' +
+        'try{' +
+        'if(r){' +
+        'var cl=r.clone();' +
         'if(isWinners)try{console.log("[T4][FETCH] winners status="+r.status+" url="+urlStr);}catch(e){}' +
-        'r.clone().text().then(function(txt){' +
+        'cl.text().then(function(txt){' +
         'if(isVerify&&r.ok)window.postMessage({__t4Evt:"verify",raw:txt,url:urlStr,via:"fetch"},"*");' +
         'if(isWinners){try{console.log("[T4][FETCH] winners RAW =",txt);}catch(e){}window.postMessage({__t4Evt:"winners",raw:txt,url:urlStr,status:r.status,via:"fetch"},"*");}' +
         '}).catch(function(err){' +
         'if(isWinners)window.postMessage({__t4Evt:"winners_err",err:String(err)},"*");' +
         '});' +
-        '}).catch(function(){});' +
+        '}' +
+        '}catch(err2){' +
+        'if(isWinners)window.postMessage({__t4Evt:"winners_err",err:String(err2)},"*");' +
+        '}' +
+        'return r;' +
+        '});' +
         '}' +
         'return p;' +
         '};' +
@@ -320,7 +318,7 @@
         'OrigXHR.prototype.open=function(m,u){this.__t4u=String(u||"");return oo.apply(this,arguments);};' +
         'OrigXHR.prototype.send=function(){' +
         'var u=this.__t4u||"";' +
-        'var iv=u.indexOf("/verify")!==-1,iw=u.toLowerCase().indexOf("winners")!==-1;' +
+        'var iv=u.indexOf("/verify")!==-1,iw=isWinUrl(u);' +
         'if(iv||iw){' +
         'this.addEventListener("load",function(){' +
         'try{' +
