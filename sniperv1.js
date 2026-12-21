@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         T4 Sniper v4 - Full (Force D + Mở Live + ARM + Tính Xu)
+// @name         T4 Sniper v4 - Full (Force D + Mở Live + ARM + Winners Xu)
 // @namespace    local.t4sniper
-// @version      4.0.0
-// @description  Ép d= trên /verify, bắt room_id, tính xu & tổng xu từ modal, UI lớn phủ màn hình, Mở Live + ARM.
+// @version      4.2.0
+// @description  Ép d= trên /verify, bắt response /box/winners tính xu theo danh sách ID, UI lớn phủ màn hình & kéo khi thu gọn.
 // @match        *://*.junb.io.vn/*
 // @match        *://junb.io.vn/*
 // @run-at       document-start
@@ -24,10 +24,11 @@
   const KEY_SRV = 'srv';
   const KEY_D = 'forceD';
   const KEY_LEAD = 't4_lead_ms';
+  const KEY_ID_LIST = 't4_id_list';
+  const KEY_ID_STATS = 't4_id_stats';
   const KEY_LAST_COINS = 't4_last_coins';
   const KEY_TOTAL_COINS = 't4_total_coins';
   const KEY_LAST_STATUS = 't4_last_status';
-
   const KEY_MINI_POS = 't4_mini_pos';
 
   function lsGet(k, fallback) {
@@ -66,10 +67,24 @@
     return Number.isFinite(n) ? n : 0;
   }
 
+  function normalizeId(raw) {
+    return String(raw || '').trim().replace(/^@+/, '').toLowerCase();
+  }
+
+  function parseIdSet(rawText) {
+    const set = new Set();
+    String(rawText || '').split(/\r?\n/).forEach(function (line) {
+      const id = normalizeId(line);
+      if (id) set.add(id);
+    });
+    return set;
+  }
+
   const CFG = {
     srvRaw: String(lsGet(KEY_SRV, '') || '').trim(),
     srv: normalizeSrv(lsGet(KEY_SRV, '')),
     forcedD: String(lsGet(KEY_D, '') || '').trim(),
+    idListRaw: String(lsGet(KEY_ID_LIST, '') || ''),
     leadMs: (function () {
       const raw = lsGet(KEY_LEAD, '');
       if (raw === '') return 1000;
@@ -81,6 +96,21 @@
     autoArm: true,
     autoArmAtMs: 6000
   };
+
+  let ID_SET = parseIdSet(CFG.idListRaw);
+
+  function loadIdStats() {
+    try {
+      const raw = lsGet(KEY_ID_STATS, '');
+      if (!raw) return {};
+      const j = JSON.parse(raw);
+      return (j && typeof j === 'object') ? j : {};
+    } catch (e) { return {}; }
+  }
+  function saveIdStats() {
+    try { lsSet(KEY_ID_STATS, JSON.stringify(ID_STATS)); } catch (e) { }
+  }
+  let ID_STATS = loadIdStats();
 
   const S = {
     room: '',
@@ -97,12 +127,93 @@
     logLines: []
   };
 
-  /* ------------------------------------------------------------------ 1. hook fetch */
+  /* ------------------------------------------------------------------ 1. tính xu từ response /box/winners */
+  function rewardedKey() { return 't4_rewarded_' + S.session; }
+  function wasRewarded() { return S.session ? lsGet(rewardedKey(), '') === '1' : false; }
+  function markRewarded() { if (S.session) lsSet(rewardedKey(), '1'); }
+
+  function handleWinnersResponse(data) {
+    if (!Array.isArray(data)) return;
+    if (S.rewardCaptured || wasRewarded()) {
+      S.rewardCaptured = true;
+      return;
+    }
+
+    let sessionCoins = 0;
+    let matchedCount = 0;
+    const hasFilter = ID_SET.size > 0;
+
+    data.forEach(function (entry) {
+      if (typeof entry !== 'string') return;
+      const parts = entry.split('/');
+      if (parts.length < 3) return;
+      const entryId = normalizeId(parts[1]);
+      const coins = Number(String(parts[2]).trim());
+      if (!Number.isFinite(coins) || coins <= 0) return;
+
+      if (!hasFilter) {
+        // Nếu chưa nhập ID nào thì không cộng nhầm xu người khác
+        return;
+      }
+      if (ID_SET.has(entryId)) {
+        sessionCoins += coins;
+        matchedCount++;
+        const cur = ID_STATS[entryId] || { coins: 0, wins: 0 };
+        cur.coins = Math.round((Number(cur.coins) || 0) + coins);
+        cur.wins = (Number(cur.wins) || 0) + 1;
+        ID_STATS[entryId] = cur;
+      }
+    });
+
+    if (!hasFilter) {
+      S.lastRewardStatus = 'Đã bắt /box/winners nhưng chưa nhập danh sách ID';
+      log('Đã bắt /box/winners (' + data.length + ' dòng) — chưa nhập ID!');
+      paint();
+      return;
+    }
+
+    sessionCoins = Math.round(sessionCoins);
+    S.rewardCaptured = true;
+    S.lastCoins = sessionCoins;
+    S.totalCoins = Math.max(0, S.totalCoins + sessionCoins);
+    S.lastRewardStatus = matchedCount + '/' + ID_SET.size + ' acc trúng (+' + sessionCoins + ' XU)';
+
+    lsSet(KEY_LAST_COINS, S.lastCoins);
+    lsSet(KEY_TOTAL_COINS, S.totalCoins);
+    lsSet(KEY_LAST_STATUS, S.lastRewardStatus);
+    saveIdStats();
+    markRewarded();
+
+    log('WINNERS: ' + S.lastRewardStatus + ' | TỔNG: ' + S.totalCoins + ' XU');
+    if (elIdModal && elIdModal.style.display === 'flex' && typeof renderIdChipsFn === 'function') {
+      renderIdChipsFn();
+    }
+    paint();
+  }
+
+  function resetCoins() {
+    S.lastCoins = 0;
+    S.totalCoins = 0;
+    S.lastRewardStatus = '';
+    ID_STATS = {};
+    lsSet(KEY_LAST_COINS, '0');
+    lsSet(KEY_TOTAL_COINS, '0');
+    lsSet(KEY_LAST_STATUS, '');
+    saveIdStats();
+    log('Đã reset xu, tổng xu & thống kê từng acc về 0');
+    if (elIdModal && elIdModal.style.display === 'flex' && typeof renderIdChipsFn === 'function') {
+      renderIdChipsFn();
+    }
+    paint();
+  }
+
+  /* ------------------------------------------------------------------ 2. hook fetch & XHR (chỉ bắt response, không tự gửi) */
   const origFetch = W.fetch;
   if (typeof origFetch === 'function') {
     W.fetch = function (input, init) {
       let urlStr = (input && input.url) ? input.url : String(input);
       const isVerify = urlStr.indexOf('/verify') !== -1;
+      const isWinners = urlStr.indexOf('/box/winners') !== -1;
 
       if (isVerify && CFG.forcedD) {
         try {
@@ -116,15 +227,41 @@
 
       const p = origFetch.call(this, input, init);
 
-      if (isVerify && p && typeof p.then === 'function') {
+      if ((isVerify || isWinners) && p && typeof p.then === 'function') {
         p.then(function (r) {
           if (!r || !r.ok) return;
           r.clone().json().then(function (d) {
-            if (d && d.room_id) setRoom(d.room_id);
+            if (isVerify && d && d.room_id) setRoom(d.room_id);
+            if (isWinners) handleWinnersResponse(d);
           }).catch(function () { });
         }).catch(function () { });
       }
       return p;
+    };
+  }
+
+  // Dự phòng nếu web gọi /box/winners bằng XMLHttpRequest
+  const OrigXHR = W.XMLHttpRequest;
+  if (OrigXHR && OrigXHR.prototype) {
+    const origOpen = OrigXHR.prototype.open;
+    const origSend = OrigXHR.prototype.send;
+    OrigXHR.prototype.open = function (method, url) {
+      this.__t4Url = String(url || '');
+      return origOpen.apply(this, arguments);
+    };
+    OrigXHR.prototype.send = function () {
+      const urlStr = this.__t4Url || '';
+      if (urlStr.indexOf('/box/winners') !== -1 || urlStr.indexOf('/verify') !== -1) {
+        this.addEventListener('load', function () {
+          try {
+            if (this.status < 200 || this.status >= 300) return;
+            const d = JSON.parse(this.responseText);
+            if (urlStr.indexOf('/verify') !== -1 && d && d.room_id) setRoom(d.room_id);
+            if (urlStr.indexOf('/box/winners') !== -1) handleWinnersResponse(d);
+          } catch (e) { }
+        });
+      }
+      return origSend.apply(this, arguments);
     };
   }
 
@@ -136,7 +273,7 @@
     paint();
   }
 
-  /* ------------------------------------------------------------------ 2. tiện ích */
+  /* ------------------------------------------------------------------ 3. tiện ích */
   function log(s) {
     const line = new Date().toTimeString().slice(0, 8) + ' ' + s;
     S.logLines.push(line);
@@ -208,109 +345,10 @@
     });
   }
 
-  /* ------------------------------------------------------------------ 3. lấy xu từ reward modal */
-  function rewardedKey() { return 't4_rewarded_' + S.session; }
-  function wasRewarded() { return lsGet(rewardedKey(), '') === '1'; }
-  function markRewarded() { lsSet(rewardedKey(), '1'); }
-
-  function isModalVisible(el) {
-    if (!el) return false;
-    try {
-      const st = W.getComputedStyle(el);
-      return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
-    } catch (e) {
-      return el.style && el.style.display && el.style.display !== 'none';
-    }
-  }
-
-  function recordReward(coins, statusText, source) {
-    if (S.rewardCaptured) return;
-    if (S.session && wasRewarded()) {
-      S.rewardCaptured = true;
-      paint();
-      return;
-    }
-    const c = Math.max(0, Math.round(Number(coins) || 0));
-    S.rewardCaptured = true;
-    S.lastCoins = c;
-    S.totalCoins = Math.max(0, S.totalCoins + c);
-    S.lastRewardStatus = String(statusText || (c > 0 ? ('+' + c + ' XU') : '0 XU'));
-
-    lsSet(KEY_LAST_COINS, S.lastCoins);
-    lsSet(KEY_TOTAL_COINS, S.totalCoins);
-    lsSet(KEY_LAST_STATUS, S.lastRewardStatus);
-    if (S.session) markRewarded();
-
-    log('XU [' + source + ']: +' + c + ' | TỔNG: ' + S.totalCoins);
-    paint();
-  }
-
-  function checkRewardModal() {
-    if (S.rewardCaptured) return true;
-
-    const mOk = document.getElementById('rewardModal_success');
-    if (isModalVisible(mOk)) {
-      const elAmt = document.getElementById('coins_received') || mOk.querySelector('.amount');
-      const elSt = document.getElementById('success_status') || mOk.querySelector('.money');
-      const coins = parseCoins(elAmt ? elAmt.textContent : '0');
-      const stText = elSt ? elSt.textContent.trim() : '';
-      recordReward(coins, stText, 'win');
-      return true;
-    }
-
-    const mFail = document.getElementById('rewardModal_failed');
-    if (isModalVisible(mFail)) {
-      const elAmt = mFail.querySelector('.amount');
-      const elSt = mFail.querySelector('.money');
-      const coins = parseCoins(elAmt ? elAmt.textContent : '0');
-      const stText = elSt ? elSt.textContent.trim() : 'Hãy thử lại nhé!';
-      recordReward(coins, stText, 'lose');
-      return true;
-    }
-
-    // Fallback nếu web chỉ chèn trực tiếp .reward-card
-    const card = document.querySelector('.reward-card');
-    if (card && isModalVisible(card)) {
-      const elAmt = card.querySelector('.amount');
-      const elSt = card.querySelector('.money');
-      const coins = parseCoins(elAmt ? elAmt.textContent : '0');
-      const stText = elSt ? elSt.textContent.trim() : '';
-      recordReward(coins, stText, card.classList.contains('lose') ? 'lose' : 'win');
-      return true;
-    }
-
-    return false;
-  }
-
-  function watchRewardModals() {
-    if (!document.body) return;
-    checkRewardModal();
-    if (typeof MutationObserver !== 'function') return;
-    const obs = new MutationObserver(function () {
-      if (!S.rewardCaptured) checkRewardModal();
-    });
-    obs.observe(document.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['style', 'class']
-    });
-  }
-
-  function resetCoins() {
-    S.lastCoins = 0;
-    S.totalCoins = 0;
-    S.lastRewardStatus = '';
-    lsSet(KEY_LAST_COINS, '0');
-    lsSet(KEY_TOTAL_COINS, '0');
-    lsSet(KEY_LAST_STATUS, '');
-    log('Đã reset xu & tổng xu về 0');
-    paint();
-  }
-
-  /* ------------------------------------------------------------------ 4. panel UI lớn */
+  /* ------------------------------------------------------------------ 4. panel UI lớn + modal nhập ID */
   let elStatus, elRemain, elLog, btnArm, elSrvInput, elDInput;
-  let elLastCoins, elTotalCoins, elRewardNote;
+  let elLastCoins, elTotalCoins, elRewardNote, btnIds, elIdModal, elIdTextarea;
+  let renderIdChipsFn = null;
   let panelMinimized = false;
 
   function loadMiniPos() {
@@ -347,7 +385,7 @@
     p.innerHTML =
       '<div id="t4-header" style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;user-select:none">' +
       '  <div>' +
-      '    <div style="color:#38bdf8;font-weight:900;font-size:18px">⚡ T4 Sniper v4.0</div>' +
+      '    <div style="color:#38bdf8;font-weight:900;font-size:18px">⚡ T4 Sniper v4.2</div>' +
       '    <div id="t4-status" style="color:#94a3b8;font-size:12.5px;margin-top:2px">đang khởi động…</div>' +
       '  </div>' +
       '  <button id="t4-toggle" style="padding:6px 11px;border:1px solid #334155;border-radius:8px;background:#1e293b;color:#cbd5e1;font-weight:700;cursor:pointer;font-size:12px">Ẩn gọn</button>' +
@@ -365,9 +403,12 @@
       '    </div>' +
       '  </div>' +
 
-      '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px">' +
-      '    <div id="t4-reward-note" style="color:#cbd5e1;font-size:12.5px;min-height:18px">—</div>' +
-      '    <button id="t4-reset-coins" style="padding:6px 12px;border:1px solid #7f1d1d;border-radius:7px;background:rgba(239,68,68,.16);color:#fca5a5;font-weight:700;cursor:pointer;font-size:12px">Reset xu</button>' +
+      '  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap">' +
+      '    <div id="t4-reward-note" style="color:#cbd5e1;font-size:12.5px;min-height:18px;flex:1">—</div>' +
+      '    <div style="display:flex;gap:6px">' +
+      '      <button id="t4-ids-btn" style="padding:6px 12px;border:1px solid #1e40af;border-radius:7px;background:rgba(59,130,246,.18);color:#93c5fd;font-weight:700;cursor:pointer;font-size:12px">📋 IDs (0)</button>' +
+      '      <button id="t4-reset-coins" style="padding:6px 12px;border:1px solid #7f1d1d;border-radius:7px;background:rgba(239,68,68,.16);color:#fca5a5;font-weight:700;cursor:pointer;font-size:12px">Reset xu</button>' +
+      '    </div>' +
       '  </div>' +
 
       '  <div style="background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">' +
@@ -408,6 +449,34 @@
 
     (document.body || document.documentElement).appendChild(p);
 
+    // Modal nhập danh sách ID (mỗi dòng 1 ID)
+    const modal = document.createElement('div');
+    modal.id = 't4-id-modal';
+    modal.style.cssText = [
+      'display:none', 'position:fixed', 'inset:0', 'z-index:2147483647',
+      'background:rgba(0,0,0,.65)', 'backdrop-filter:blur(4px)',
+      'align-items:center', 'justify-content:center', 'padding:16px'
+    ].join(';');
+    modal.innerHTML =
+      '<div style="width:min(460px,94vw);max-height:90vh;overflow:auto;background:#0f172a;border:1px solid #264875;border-radius:16px;padding:16px 18px;color:#e2e8f0;font:13.5px/1.45 ui-monospace,Consolas,monospace;box-shadow:0 20px 60px rgba(0,0,0,.8)">' +
+      '  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+      '    <b style="color:#38bdf8;font-size:15px">📋 Quản lý ID tính xu</b>' +
+      '    <button id="t4-id-close" style="border:0;background:transparent;color:#94a3b8;font-size:18px;cursor:pointer">✕</button>' +
+      '  </div>' +
+      '  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+      '    <span id="t4-id-count" style="color:#94a3b8;font-size:12px">Đang theo dõi: 0 acc</span>' +
+      '    <button id="t4-id-clear" style="padding:4px 9px;border:1px solid #7f1d1d;border-radius:6px;background:rgba(239,68,68,.15);color:#fca5a5;font-size:11.5px;font-weight:700;cursor:pointer">Xóa tất cả</button>' +
+      '  </div>' +
+      '  <div id="t4-id-chips" style="display:flex;flex-wrap:wrap;gap:6px;max-height:140px;overflow:auto;padding:8px;margin-bottom:10px;border-radius:10px;border:1px solid #1e293b;background:#070c17"></div>' +
+      '  <div style="color:#94a3b8;font-size:12px;margin-bottom:6px">Thêm / sửa nhanh (mỗi dòng 1 ID, so với phần thứ 2 trong /box/winners)</div>' +
+      '  <textarea id="t4-id-textarea" rows="8" placeholder="nhinconmegi38&#10;cvrrna&#10;basanti_25" style="width:100%;padding:10px;border-radius:10px;border:1px solid #334155;background:#070c17;color:#f8fafc;font:13px/1.5 ui-monospace,Consolas,monospace;resize:vertical;outline:none"></textarea>' +
+      '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">' +
+      '    <button id="t4-id-cancel" style="padding:8px 14px;border:0;border-radius:8px;background:#334155;color:#fff;font-weight:700;cursor:pointer">Đóng</button>' +
+      '    <button id="t4-id-save" style="padding:8px 16px;border:0;border-radius:8px;background:#0ea5e9;color:#061222;font-weight:800;cursor:pointer">Lưu danh sách</button>' +
+      '  </div>' +
+      '</div>';
+    (document.body || document.documentElement).appendChild(modal);
+
     const elHeader = document.getElementById('t4-header');
     elStatus = document.getElementById('t4-status');
     elSrvInput = document.getElementById('t4-srv-input');
@@ -418,6 +487,101 @@
     elLastCoins = document.getElementById('t4-last-coins');
     elTotalCoins = document.getElementById('t4-total-coins');
     elRewardNote = document.getElementById('t4-reward-note');
+    btnIds = document.getElementById('t4-ids-btn');
+    elIdModal = modal;
+    elIdTextarea = document.getElementById('t4-id-textarea');
+    const elIdChips = document.getElementById('t4-id-chips');
+    const elIdCount = document.getElementById('t4-id-count');
+
+    function persistIdSet(newArr) {
+      CFG.idListRaw = newArr.join('\n');
+      ID_SET = parseIdSet(CFG.idListRaw);
+      lsSet(KEY_ID_LIST, CFG.idListRaw);
+      elIdTextarea.value = CFG.idListRaw;
+      renderIdChips();
+      paint();
+    }
+
+    function renderIdChips() {
+      const list = Array.from(ID_SET).sort(function (a, b) {
+        const ca = (ID_STATS[a] && Number(ID_STATS[a].coins)) || 0;
+        const cb = (ID_STATS[b] && Number(ID_STATS[b].coins)) || 0;
+        if (cb !== ca) return cb - ca;
+        return a.localeCompare(b);
+      });
+      elIdCount.textContent = 'Đang theo dõi: ' + list.length + ' acc (bấm × để bỏ)';
+      elIdChips.innerHTML = '';
+      if (list.length === 0) {
+        const empty = document.createElement('span');
+        empty.style.cssText = 'color:#64748b;font-size:12px';
+        empty.textContent = 'Chưa có ID nào — dán vào ô bên dưới rồi bấm Lưu danh sách';
+        elIdChips.appendChild(empty);
+        return;
+      }
+      list.forEach(function (id) {
+        const st = ID_STATS[id] || { coins: 0, wins: 0 };
+        const coins = Math.round(Number(st.coins) || 0);
+        const wins = Math.round(Number(st.wins) || 0);
+
+        const row = document.createElement('div');
+        row.style.cssText = 'width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:#111c33;border:1px solid #243656;font-size:12.5px';
+
+        const left = document.createElement('span');
+        left.style.cssText = 'color:#e2e8f0;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        left.textContent = id;
+
+        const right = document.createElement('div');
+        right.style.cssText = 'display:flex;align-items:center;gap:10px;flex:0 0 auto';
+
+        const stat = document.createElement('span');
+        stat.style.cssText = 'font-weight:700;color:' + (coins > 0 ? '#4ade80' : '#64748b');
+        stat.textContent = coins.toLocaleString('vi-VN') + ' XU (' + wins + ' lần)';
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = 'Bỏ acc ' + id;
+        del.style.cssText = 'border:0;background:rgba(239,68,68,.15);color:#f87171;border-radius:6px;font-weight:900;font-size:14px;line-height:1;cursor:pointer;padding:2px 7px';
+        del.addEventListener('click', function () {
+          const next = Array.from(ID_SET).filter(x => x !== id);
+          persistIdSet(next);
+          log('Đã bỏ ID: ' + id);
+        });
+
+        right.appendChild(stat);
+        right.appendChild(del);
+        row.appendChild(left);
+        row.appendChild(right);
+        elIdChips.appendChild(row);
+      });
+    }
+    renderIdChipsFn = renderIdChips;
+
+    // Mở/đóng/lưu modal ID
+    function closeIdModal() { elIdModal.style.display = 'none'; }
+    btnIds.addEventListener('click', function () {
+      elIdTextarea.value = CFG.idListRaw;
+      renderIdChips();
+      elIdModal.style.display = 'flex';
+      setTimeout(() => elIdTextarea.focus(), 30);
+    });
+    document.getElementById('t4-id-clear').addEventListener('click', function () {
+      if (ID_SET.size === 0) return;
+      if (!confirm('Xóa toàn bộ ' + ID_SET.size + ' ID khỏi danh sách?')) return;
+      persistIdSet([]);
+      log('Đã xóa tất cả ID');
+    });
+    document.getElementById('t4-id-close').addEventListener('click', closeIdModal);
+    document.getElementById('t4-id-cancel').addEventListener('click', closeIdModal);
+    elIdModal.addEventListener('click', function (e) {
+      if (e.target === elIdModal) closeIdModal();
+    });
+    document.getElementById('t4-id-save').addEventListener('click', function () {
+      const next = Array.from(parseIdSet(elIdTextarea.value));
+      persistIdSet(next);
+      log('Đã lưu ' + ID_SET.size + ' ID để tính xu');
+      closeIdModal();
+    });
 
     const elBody = document.getElementById('t4-body');
     const btnToggle = document.getElementById('t4-toggle');
@@ -438,10 +602,8 @@
       if (!dragging || !panelMinimized) return;
       const maxL = Math.max(0, W.innerWidth - p.offsetWidth);
       const maxT = Math.max(0, W.innerHeight - p.offsetHeight);
-      const nl = Math.max(0, Math.min(maxL, clientX - dragOffX));
-      const nt = Math.max(0, Math.min(maxT, clientY - dragOffY));
-      p.style.left = nl + 'px';
-      p.style.top = nt + 'px';
+      p.style.left = Math.max(0, Math.min(maxL, clientX - dragOffX)) + 'px';
+      p.style.top = Math.max(0, Math.min(maxT, clientY - dragOffY)) + 'px';
     }
     function endDrag() {
       if (!dragging) return;
@@ -571,7 +733,8 @@
     }
     if (elLastCoins) elLastCoins.textContent = S.lastCoins.toLocaleString('vi-VN') + ' XU';
     if (elTotalCoins) elTotalCoins.textContent = S.totalCoins.toLocaleString('vi-VN') + ' XU';
-    if (elRewardNote) elRewardNote.textContent = S.lastRewardStatus || 'Chưa có kết quả phiên này';
+    if (elRewardNote) elRewardNote.textContent = S.lastRewardStatus || 'Chờ response /box/winners…';
+    if (btnIds) btnIds.textContent = '📋 IDs (' + ID_SET.size + ')';
     if (btnArm) {
       btnArm.textContent = S.fired ? 'ĐÃ BẮN' : (S.armed ? 'ĐÃ HẸN' : 'ARM');
       btnArm.style.background = S.fired ? 'linear-gradient(135deg,#64748b,#334155)'
@@ -640,15 +803,11 @@
   function scheduleCloseAfterReward() {
     if (closeScheduled) return;
     closeScheduled = true;
-    setStatus('Đã tới mốc — đang chờ lấy xu…', '#4ade80');
-    // Chờ 1s sau khi hết giờ rồi chủ động kiểm tra modal (MutationObserver cũng sẽ bắt ngay khi hiện)
-    setTimeout(checkRewardModal, 1000);
-    setTimeout(checkRewardModal, 2000);
-    setTimeout(function () {
-      checkRewardModal();
-      setStatus('Hoàn tất — tự đóng sau 2s', '#4ade80');
-      setTimeout(() => window.close(), 2000);
-    }, 3000);
+    setStatus('Đã tới mốc — chờ /box/winners…', '#4ade80');
+    // setTimeout(function () {
+    //   setStatus('Hoàn tất — tự đóng sau 2s', '#4ade80');
+    //   setTimeout(() => window.close(), 2000);
+    // }, 3500);
   }
 
   function tick() {
@@ -660,9 +819,6 @@
     if (!S.fired && left <= 0 && S.armed) {
       S.fired = true; markFired();
       scheduleCloseAfterReward();
-    }
-    if (!S.rewardCaptured && left <= -1000) {
-      checkRewardModal();
     }
     if (CFG.autoArm && !S.armed && !S.fired && !S.cancelled && left > 0 && left <= CFG.autoArmAtMs) {
       doArm(false);
@@ -681,7 +837,6 @@
     S.rewardCaptured = wasRewarded();
 
     buildPanel();
-    watchRewardModals();
     paint();
     checkServer();
 
