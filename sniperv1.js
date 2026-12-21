@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         T4 Sniper v5 - Full (Force D + Mở Live + ARM + Winners Xu)
+// @name         T4 Sniper v4 - Full (Force D + Mở Live + ARM + Winners Xu)
 // @namespace    local.t4sniper
 // @version      4.2.0
 // @description  Ép d= trên /verify, bắt response /box/winners tính xu theo danh sách ID, UI lớn phủ màn hình & kéo khi thu gọn.
@@ -141,12 +141,12 @@
 
     if (!Array.isArray(data)) {
       log('WINNERS: data không phải Array (' + (typeof data) + ') -> xem F12 Console');
-      return;
+      return false;
     }
     if (S.rewardCaptured || wasRewarded()) {
       S.rewardCaptured = true;
       log('WINNERS: bỏ qua (phiên này đã cộng xu rồi)');
-      return;
+      return true;
     }
 
     let sessionCoins = 0;
@@ -176,16 +176,16 @@
 
     if (validRows === 0) {
       S.lastRewardStatus = 'WINNERS rỗng (chưa có kết quả)';
-      log('WINNERS rỗng — không khoá phiên, chờ lần trả về tiếp theo');
+      log('WINNERS rỗng — không khoá phiên');
       paint();
-      return;
+      return false;
     }
 
     if (!hasFilter) {
       S.lastRewardStatus = 'Đã bắt /box/winners nhưng chưa nhập danh sách ID';
       log('Đã bắt /box/winners (' + validRows + ' dòng hợp lệ) — chưa nhập ID!');
       paint();
-      return;
+      return true;
     }
 
     sessionCoins = Math.round(sessionCoins);
@@ -205,6 +205,7 @@
       renderIdChipsFn();
     }
     paint();
+    return true;
   }
 
   function resetCoins() {
@@ -221,6 +222,7 @@
       renderIdChipsFn();
     }
     paint();
+    return true;
   }
 
   /* ------------------------------------------------------------------ 2. hook fetch & XHR trong page-world (tương thích 100% Firefox Android + Chrome) */
@@ -246,16 +248,22 @@
     }
     if (msg.__t4Evt === 'winners') {
       try {
+        // Lần đầu bắt được (rỗng hay không): bỏ qua, đợi 1s rồi gọi lại 1 lần để lấy kết quả mới nhất
+        if (msg.via !== 'retry') {
+          if (!S.winnersRetried && msg.url && !S.rewardCaptured) {
+            S.winnersRetried = true;
+            log('WINNERS[lần 1] đã bắt URL — đợi 1s gọi lại lấy mảng sau…');
+            setTimeout(function () {
+              if (S.rewardCaptured) return;
+              W.postMessage({ __t4Cmd: 'refetchWinners', url: msg.url }, '*');
+            }, 1000);
+          }
+          return;
+        }
         const d = JSON.parse(msg.raw);
         const preview = String(msg.raw || '').slice(0, 140);
         log('WINNERS[HTTP ' + (msg.status || '?') + '](' + (Array.isArray(d) ? d.length : '?') + '): ' + preview);
-        const leftNow = S.endMs ? remainMs() : -99999;
-        if (leftNow > -1000) {
-          S.pendingWinners = { data: d, url: msg.url || '', via: msg.via || 'page' };
-          log('WINNERS: giữ tạm, chờ đồng hồ về -1s mới tính xu…');
-        } else {
-          handleWinnersResponse(d, msg.url || '', msg.via || 'page');
-        }
+        handleWinnersResponse(d, msg.url || '', 'retry');
       } catch (e) {
         log('WINNERS[HTTP ' + (msg.status || '?') + '] lỗi JSON: ' + e.message + ' | ' + String(msg.raw || '').slice(0, 80));
       }
@@ -273,7 +281,13 @@
         'if(window.__T4_PAGE_HOOK__)return;window.__T4_PAGE_HOOK__=true;' +
         'var forcedD=' + JSON.stringify(CFG.forcedD || '') + ';' +
         'window.addEventListener("message",function(e){' +
-        'var m=e&&e.data;if(m&&m.__t4Cmd==="setD")forcedD=String(m.d||"").trim();' +
+        'var m=e&&e.data;if(!m)return;' +
+        'if(m.__t4Cmd==="setD")forcedD=String(m.d||"").trim();' +
+        'if(m.__t4Cmd==="refetchWinners"&&m.url&&typeof origFetch==="function"){' +
+        'origFetch(m.url,{cache:"no-store"}).then(function(r){' +
+        'return r.text().then(function(txt){window.postMessage({__t4Evt:"winners",raw:txt,url:m.url,status:r.status,via:"retry"},"*");});' +
+        '}).catch(function(err){window.postMessage({__t4Evt:"winners_err",err:String(err)},"*");});' +
+        '}' +
         '});' +
         'var origFetch=window.fetch;' +
         'if(typeof origFetch==="function"){' +
@@ -909,11 +923,6 @@
     S.lastRemain = left;
     paint();
 
-    if (S.pendingWinners && left <= -1000) {
-      const pw = S.pendingWinners;
-      S.pendingWinners = null;
-      handleWinnersResponse(pw.data, pw.url, pw.via);
-    }
     if (!S.fired && left <= 0 && S.armed) {
       S.fired = true; markFired();
       scheduleCloseAfterReward();
